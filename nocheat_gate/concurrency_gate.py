@@ -835,6 +835,18 @@ def _extract_witness_signature(returncode: int, runner_mode: str, stdout: str, s
     }
 
 
+def _witness_signature_complete(sig: object) -> bool:
+    """A replayable witness names its kind and, for assertion/exception, all identifying fields."""
+    if not isinstance(sig, dict):
+        return False
+    kind = sig.get("witness_kind")
+    if kind == "deadlock":
+        return sig.get("exception_type") == "LOCK_ORDER_CYCLE"
+    if kind in ("assertion", "runtime_exception"):
+        return all(isinstance(sig.get(k), str) and sig.get(k) for k in ("exception_type", "failing_test", "failing_location"))
+    return False
+
+
 def _witness_matches(expected: dict | None, actual: dict) -> bool:
     if not isinstance(expected, dict) or actual.get("witness_kind") in ("none", "runner_error"):
         return False
@@ -1223,6 +1235,13 @@ def replay_concurrency_trace(
         base_resp["status"] = "TRACE_INCOMPLETE"
         base_resp["outcome"] = str(trace.get("outcome") or "incomplete")
         base_resp["detail"] = "Recorded trace is truncated, timed out, or has no schedule events."
+        return base_resp
+
+    # 2b. The recorded witness must identify the failure; absent fields are not wildcards.
+    if not _witness_signature_complete(trace.get("witness_signature")):
+        base_resp["status"] = "TRACE_INCOMPLETE"
+        base_resp["outcome"] = str(trace.get("outcome") or "incomplete")
+        base_resp["detail"] = "Recorded witness signature is missing or lacks exception_type, failing_test, or failing_location."
         return base_resp
 
     # 3. Execute trace-guided replay inside isolated checkout
