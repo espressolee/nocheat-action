@@ -34,6 +34,9 @@ _NON_MUTABLE_PASS_REASONS = frozenset(
 )
 
 _ABSTAIN_ACTIONS = {
+    'UNRECOGNIZED_CHANGED_FILES': 'Review the listed files; if they are documentation or data, add them to non_source_paths in .nocheat-config.json on the base branch.',
+    'NONSOURCE_CONFIG_CHANGE_REQUIRES_REVIEW': 'Review the non-source list change and land it on the base branch first; the PR\'s own edit is not applied.',
+    'NONSOURCE_CONFIG_INVALID': 'Fix .nocheat-config.json on the base branch (non_source_paths must be a list of non-empty strings).',
     'NO_ORACLE_MATCHED_CHANGED_SOURCE': 'Check the listed files by hand; no NoCheat oracle matched their path (for example an upper-case extension).',
     'UNSUPPORTED_LANGUAGE_SOURCE_CHANGES': 'Review the listed files by hand or with their own test suite; NoCheat has no oracle for their language.',
     'NO_TEST_TARGETS_SELECTED': 'Add a test that exercises the changed code, or configure the project test runner.',

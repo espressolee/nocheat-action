@@ -69,13 +69,10 @@ def test_unsupported_change_never_hides_a_python_block(tmp_path):
 @pytest.mark.parametrize("files", [
     {"README.md": "# changed\n"},
     {"docs/guide.rst": "text\n"},
-    {"config.yaml": "a: 1\n"},
-    {"settings.json": "{}\n"},
-    {"pyproject.toml": "[x]\n"},
-    {"notes.txt": "n\n"},
     {"logo.png": "not really a png\n"},
 ])
-def test_docs_and_config_only_changes_still_pass(tmp_path, files):
+def test_docs_and_media_only_changes_still_pass(tmp_path, files):
+    # Config-like files (yaml, json, toml, txt) no longer pass: see test_sem2b_known_nonsource_allowlist.py.
     repo = _commit(_base(tmp_path), files)
     res = evaluate_nocheat_gate(repo, "main", "HEAD")
     assert (res.verdict, res.reasons) == ("PASS", ("NO_EXECUTABLE_SOURCE_CHANGES",))
@@ -93,9 +90,10 @@ def test_excluded_unsupported_path_is_not_counted(tmp_path):
     assert res.verdict == "PASS"
 
 
-def test_unsupported_source_under_fixture_dirs_is_not_counted(tmp_path):
+def test_unsupported_source_under_fixture_dirs_now_counts(tmp_path):
+    """Replaces the earlier top-level exemption: unknown is ABSTAIN, fixtures included."""
     repo = _commit(_base(tmp_path), {"testdata/sample.go": "package v\n"})
-    assert evaluate_nocheat_gate(repo, "main", "HEAD").verdict == "PASS"
+    assert evaluate_nocheat_gate(repo, "main", "HEAD").verdict == "ABSTAIN"
 
 
 def test_deleted_unsupported_source_counts(tmp_path):

@@ -264,12 +264,8 @@ def _evaluate_pr_pair(
 
 
 def _unsupported_reasons(scope: DiffScope) -> tuple[str, ...]:
-    """One ABSTAIN reason naming changed source files that no oracle checks."""
-    files = scope.unsupported_source_files
-    if not files:
-        return ()
-    shown = ", ".join(files[:5]) + (f" (+{len(files) - 5} more)" if len(files) > 5 else "")
-    return (f"UNSUPPORTED_LANGUAGE_SOURCE_CHANGES: not checked, no oracle for: {shown}",)
+    """ABSTAIN reasons naming changed files that nothing checks (built by `unchecked_change_reasons`)."""
+    return scope.unchecked_reasons
 
 
 def _unmatched_reasons(registry: OracleRegistry, scope: DiffScope) -> tuple[str, ...]:

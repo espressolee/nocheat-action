@@ -4,16 +4,29 @@
 
 ### Behaviour changes: inputs that used to PASS or exit 0 and now do not
 
-- **Unsupported-language source changes now ABSTAIN** (owner decision 2, 2026-11-28). A change to a
-  source file in a language no oracle checks (for example `.go`, `.rs`, `.java`, `.rb`, `.c`/`.cpp`,
-  `.sh`; full list in `nocheat_gate/diff_scope.py`, `_UNSUPPORTED_SOURCE_EXTENSIONS`) used to give
-  `PASS` / `NO_EXECUTABLE_SOURCE_CHANGES`, or `PASS` next to a clean Python change. It now gives
-  `ABSTAIN` with `UNSUPPORTED_LANGUAGE_SOURCE_CHANGES: not checked, no oracle for: <files>`. A
-  Python `BLOCK` in the same PR stays `BLOCK`. Docs-only, config-only and empty diffs still `PASS`.
-  Only **top-level** `fixtures/`, `testdata/` and `__fixtures__/` directories are exempt (a nested
-  `src/fixtures/x.go` or `pkg/testdata/x.go` counts), as are paths removed by `exclude-paths`.
-  The extension list is a deny list: source in a language that is not on it (for example `.sql`,
-  `.vue`, `.pyx`, Dockerfiles) still passes silently.
+- **Unknown changed files now ABSTAIN** (owner decision 2, 2026-11-28, scope widened the same day
+  from "listed languages" to "everything that is not known"). A changed path that is neither a
+  supported source (`.py`, TS/JS) nor a *known non-source* makes the verdict `ABSTAIN` and the reason
+  names the files (first five and the total): `UNSUPPORTED_LANGUAGE_SOURCE_CHANGES` for listed
+  languages (`.go .rs .java .rb .c .cpp .sh` ...) and `UNRECOGNIZED_CHANGED_FILES` for everything
+  else (extension-less files, binaries, `.sql`, `.vue`, `.pyx`, `Makefile`, `Dockerfile`, workflow
+  YAML, `package.json`, `pyproject.toml`, lock files, generic `.json/.yaml/.toml/.ini/.csv/.txt/.log`,
+  `.d.ts`, `.pyi`, submodule pointers, symlinks, files under `fixtures/` or `testdata/` at any depth).
+  This used to be `PASS`, or `PASS` next to a clean Python change. A `BLOCK` in the same PR stays
+  `BLOCK`; paths removed by `exclude-paths` are not counted. Renames count both paths, deletions and
+  mode-only changes count. Empty diffs still `PASS`.
+  **Default known non-source list** (narrow on purpose): `.md .markdown .rst .adoc`, images and
+  documents `.png .jpg .jpeg .gif .webp .ico .bmp .svg .pdf`, and `LICENSE/LICENCE/COPYING/NOTICE/
+  AUTHORS/CONTRIBUTORS/CHANGELOG/README` without extension or with `.txt`. Nothing that can change
+  what runs or which dependencies are installed is on it. Lock files are deliberately not on it
+  (they decide which dependency versions the tests run against).
+  **Extend it per repository** with `.nocheat-config.json` (read from the *base* commit):
+  `{"non_source_paths": ["**/*.log", "*.tex", "docs/tex/**"]}` (`*`/`?` stay inside a directory, `**`
+  crosses directories, a pattern without `/` matches the file name at any depth). A PR that adds,
+  edits, renames or deletes that file gets `NONSOURCE_CONFIG_CHANGE_REQUIRES_REVIEW` and the new
+  content is not applied; an unusable base config gives `NONSOURCE_CONFIG_INVALID` and no extras.
+  The config file itself is never a known non-source. The earlier top-level `fixtures/`/`testdata/`
+  exemption is gone; add `testdata/**` to the config if you want it.
 - **`ABSTAIN` now exits 3 in `enforce` mode by default** (owner decision 3, 2026-11-28). Before, an
   `ABSTAIN` exited `0` unless `abstain-policy: fail` was set. `--abstain-policy` (and the Action input)
   is now unset by default, which means `fail` in `enforce`; an explicit `warn` still exits `0`

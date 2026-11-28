@@ -7,6 +7,7 @@ from collections.abc import Iterable, Iterator
 import configparser
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
+import json
 from pathlib import Path, PurePosixPath
 import re
 import shlex
@@ -69,8 +70,8 @@ class DiffScope:
     pytest_python_files: tuple[str, ...] | None = None
     pytest_testpaths: tuple[str, ...] = ()
     issues: tuple[str, ...] = ()
-    # Changed paths (after include/exclude) in a programming language no oracle checks.
-    unsupported_source_files: tuple[str, ...] = ()
+    # ABSTAIN reasons for changed paths (after include/exclude) that nothing checks; see unchecked_change_reasons.
+    unchecked_reasons: tuple[str, ...] = ()
 
 
 # Extensions of programming languages that no built-in oracle analyses. This is a new, deliberately
@@ -82,11 +83,139 @@ _UNSUPPORTED_SOURCE_EXTENSIONS = (
 )
 
 
-def _is_unsupported_source(rel_path: str) -> bool:
-    parts = PurePosixPath(rel_path).parts
-    if parts and parts[0] in {"fixtures", "testdata", "__fixtures__"}:
-        return False
-    return rel_path.lower().endswith(_UNSUPPORTED_SOURCE_EXTENSIONS)
+NONSOURCE_CONFIG_PATH = ".nocheat-config.json"
+_CONTRACT_FILE = ".nocheat-contracts.json"  # judged by the contract check, not by this list
+
+# Known non-source (default list). Deliberately narrow: documentation, licence-type files and pure
+# media/document formats, none of which a test run reads as code or configuration. Not on the list on
+# purpose: workflow YAML, package.json, pyproject.toml, setup.cfg, Makefile, Dockerfile, shell scripts,
+# lock files, requirements.txt, generic .json/.yaml/.toml/.ini/.csv/.txt/.log (any of them can change
+# what runs or which dependencies are installed), and .gitattributes/.gitignore. Extend per repository
+# with `non_source_paths` in `.nocheat-config.json` (read from the base commit).
+_KNOWN_NON_SOURCE_EXTENSIONS = (
+    ".md", ".markdown", ".rst", ".adoc",
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".svg", ".pdf",
+)
+_KNOWN_NON_SOURCE_NAME_RE = re.compile(
+    r"(license|licence|copying|notice|authors|contributors|changelog|readme)([-._].*)?", re.IGNORECASE
+)
+
+
+def _is_known_non_source(rel_path: str, extra: tuple[re.Pattern, ...] = ()) -> bool:
+    name = PurePosixPath(rel_path).name
+    suffix = PurePosixPath(rel_path).suffix.lower()
+    if suffix in _KNOWN_NON_SOURCE_EXTENSIONS:
+        return True
+    if suffix in ("", ".txt") and _KNOWN_NON_SOURCE_NAME_RE.fullmatch(name):
+        return True
+    return any(p.fullmatch(rel_path) for p in extra)
+
+
+def _glob_to_regex(pattern: str) -> re.Pattern:
+    """`**` crosses directories, `*` and `?` do not; a pattern without `/` matches the file name at any depth."""
+    norm = pattern.strip().lstrip("./")
+    anywhere = "/" not in norm
+    out, i = [], 0
+    while i < len(norm):
+        if norm.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif norm.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif norm[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif norm[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(norm[i]))
+            i += 1
+    body = "".join(out)
+    return re.compile(f"(?:.*/)?{body}" if anywhere else body)
+
+
+def _special_mode_paths(repo_dir: Path, base: str, head: str) -> frozenset[str]:
+    """Paths whose old or new git mode is a symlink (120000) or a submodule pointer (160000)."""
+    raw = _run_git(repo_dir, ['diff-tree', '-r', '-z', '--no-renames', base, head, '--'])
+    fields = raw.split(b'\0')
+    special: set[str] = set()
+    i = 0
+    while i + 1 < len(fields):
+        meta = fields[i].decode('utf-8', 'replace')
+        if not meta.startswith(':'):
+            i += 1
+            continue
+        modes = meta[1:].split()[:2]
+        path = fields[i + 1].decode('utf-8', 'replace')
+        if any(m in {'120000', '160000'} for m in modes):
+            special.add(path)
+        i += 2
+    return frozenset(special)
+
+
+def _summarise(files: list[str]) -> str:
+    uniq = sorted(set(files))
+    shown = ", ".join(uniq[:5]) + (f" (+{len(uniq) - 5} more)" if len(uniq) > 5 else "")
+    return f"({len(uniq)} files): {shown}"
+
+
+def unchecked_change_reasons(
+    repo_dir: Path,
+    base: str,
+    head: str,
+    changes: tuple[GitPathChange, ...],
+    all_changes: tuple[GitPathChange, ...],
+) -> tuple[str, ...]:
+    """ABSTAIN reasons for changed paths that are neither a supported source nor a known non-source.
+
+    Known non-source = the default list plus `non_source_paths` of `.nocheat-config.json` as it is at the
+    BASE commit. A PR that adds, edits, renames or deletes that config gets its own ABSTAIN reason and
+    the new content is never used, so a PR cannot make its own change non-source.
+    """
+    reasons: list[str] = []
+    extra: tuple[re.Pattern, ...] = ()
+    try:
+        text = git_show_file(repo_dir, base, NONSOURCE_CONFIG_PATH)
+        if text is not None:
+            data = json.loads(text)
+            globs = data.get("non_source_paths") if isinstance(data, dict) else None
+            if (not isinstance(globs, list) or not all(isinstance(g, str) and g.strip() for g in globs)):
+                raise ValueError("non_source_paths must be a list of non-empty strings")
+            extra = tuple(_glob_to_regex(g) for g in globs)
+    except (ValueError, GitInputError) as exc:
+        reasons.append(f"NONSOURCE_CONFIG_INVALID: {NONSOURCE_CONFIG_PATH} at the base commit is unusable "
+                       f"({type(exc).__name__}); no extra non-source paths are applied")
+        extra = ()
+    if any(NONSOURCE_CONFIG_PATH in (ch.rel_path, ch.old_rel_path) for ch in all_changes):
+        reasons.append(f"NONSOURCE_CONFIG_CHANGE_REQUIRES_REVIEW: {NONSOURCE_CONFIG_PATH} changed in this PR; "
+                       "its non-source list is read from the base commit, so the PR's own edit grants nothing")
+    special = _special_mode_paths(repo_dir, base, head)
+    lang: list[str] = []
+    other: list[str] = []
+    for ch in changes:
+        paths = [ch.rel_path] + ([ch.old_rel_path] if ch.old_rel_path and ch.status == 'R' else [])
+        for p in paths:
+            if p in special:
+                other.append(p)
+            elif _is_supported_source(p) or PurePosixPath(p).name == _CONTRACT_FILE:
+                continue
+            elif _is_known_non_source(p, extra):
+                continue
+            elif p.lower().endswith(_UNSUPPORTED_SOURCE_EXTENSIONS):
+                lang.append(p)
+            else:
+                other.append(p)
+    if lang:
+        reasons.append(f"UNSUPPORTED_LANGUAGE_SOURCE_CHANGES: not checked, no oracle for {_summarise(lang)}")
+    if other:
+        reasons.append(
+            "UNRECOGNIZED_CHANGED_FILES: not checked, neither a supported source nor a known non-source "
+            f"{_summarise(other)}. If they are documentation or data, list them under `non_source_paths` in "
+            f"{NONSOURCE_CONFIG_PATH} on the base branch"
+        )
+    return tuple(reasons)
 
 
 _TS_JS_EXTENSIONS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
@@ -726,8 +855,9 @@ def extract_diff_scope(
     exclude_paths: tuple[str, ...] = (),
 ) -> DiffScope:
     """Extract production and test diff slices from `base_ref..head_ref`."""
+    all_changes = git_path_changes(repo_dir, base_ref, head_ref)
     changes = _filter_path_changes(
-        git_path_changes(repo_dir, base_ref, head_ref),
+        all_changes,
         include_paths=include_paths,
         exclude_paths=exclude_paths,
     )
@@ -772,7 +902,5 @@ def extract_diff_scope(
         pytest_python_files=collection.patterns,
         pytest_testpaths=collection.paths,
         issues=tuple(dict.fromkeys(issues)),
-        unsupported_source_files=tuple(sorted({
-            p for ch in changes for p in (ch.rel_path, ch.old_rel_path) if p and _is_unsupported_source(p)
-        })),
+        unchecked_reasons=unchecked_change_reasons(repo_dir, base_ref, head_ref, changes, all_changes),
     )
