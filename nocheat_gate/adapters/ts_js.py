@@ -149,7 +149,7 @@ def analyze_ts_js_diff(
 
     payload = {
         "wasm_dir": str(resolved_wasm),
-        "is_revert": _is_revert_commit(repo_dir, head_ref),
+        "is_revert": _is_revert_commit(repo_dir, base_ref, head_ref),
         "prod_files": [
             {
                 "rel_path": pf.rel_path,

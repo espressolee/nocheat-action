@@ -177,18 +177,23 @@ _HARNESS_NAMES = frozenset({
 
 # Node/TS test configuration (jest, vitest/vite, babel, mocha, tsconfig): changes how the JS tests compile and run.
 _JS_TEST_CONFIG_RE = re.compile(
-    r"(jest|vitest|vite|babel)\.config\.(js|cjs|mjs|ts|cts|mts|json)|\.babelrc(\.\w+)?|"
-    r"\.mocharc\.(js|cjs|mjs|json|ya?ml)|tsconfig([.\-].*)?\.json",
+    r"(jest|vitest|vite|babel)\.config\.(js|cjs|mjs|ts|cts|mts|json)|vitest\.workspace\.(js|cjs|mjs|ts|cts|mts|json)|"
+    r"\.babelrc(\.\w+)?|\.mocharc\.(js|cjs|mjs|json|ya?ml)|(tsconfig|jsconfig)([.\-].*)?\.json",
     re.IGNORECASE,
 )
 # Modules a PR could shadow through the PYTHONPATH the gate gives the test process (the checkout, `src/`, `lib/`
 # come BEFORE the standard library and site-packages). Policy item 90 (C1): not the whole standard library but the
 # standard-library modules a pytest run actually imports (a business file named `colorsys.py` or `cgi.py` is not
-# harness). The list is the union of two measurements on CPython 3.14 + pytest 9.1.1, both reproducible from
-# tests/measure_pytest_stdlib_imports.py (sys.modules after a real pytest.main run, 158 top-level names) and
-# tests/measure_pytest_static_imports.py (import statements in _pytest/pytest/pluggy sources, adds 7 lazy ones:
-# doctest, hashlib, pickle, pkgutil, tomllib, tracemalloc, urllib). The `test` package stays excluded (a `test/`
-# test directory legitimately resembles it). Names a given Python does not have are harmless.
+# harness). The list is the union of: (1) tests/measure_pytest_stdlib_imports.py, which runs the gate's own command
+# (`python -B -m pytest` in a subprocess, passing and failing suite) and dumps sys.modules at exit, on CPython 3.11,
+# 3.12, 3.13, 3.14 (venv) and 3.12 (no venv) on macOS with pytest 9.1.1 (REVIEW_AGY_FINAL #1: the earlier in-process
+# pytest.main measurement on 3.14 alone missed `runpy` from `-m`, `_compression` that 3.11-3.13 bz2/lzma load, and
+# calendar/html/quopri/rlcompleter); (2) tests/measure_pytest_static_imports.py (import statements in
+# _pytest/pytest/pluggy sources, adds 7 lazy ones: doctest, hashlib, pickle, pkgutil, tomllib, tracemalloc, urllib);
+# (3) Windows-only modules not measurable here, from the sources: ctypes (colorama), msvcrt, winreg, nt, _winapi,
+# _overlapped (asyncio windows_events, mimetypes). `runpy` is frozen in release builds (found before sys.path) but not
+# with `-X frozen_modules=off`. The `test` package stays excluded (a `test/` test directory legitimately resembles
+# it). Names a given Python does not have are harmless.
 _PYTEST_IMPORTED_STDLIB = frozenset("""
 __future__ _abc _ast _asyncio _bisect _bz2 _codecs _collections _collections_abc _colorize _contextvars _csv
 _datetime _decimal _elementtree _frozen_importlib _frozen_importlib_external _functools _heapq _imp _interpreters
@@ -202,36 +207,77 @@ logging lzma marshal math ntpath numbers opcode operator os pathlib pdb pickle p
 pprint pwd pyexpat queue random re readline reprlib select selectors shlex shutil signal site socket ssl stat
 string struct subprocess sys tempfile termios textwrap threading time token tokenize tomllib traceback
 tracemalloc types typing unicodedata unittest urllib uuid warnings weakref xml zipfile zipimport zlib
+_compression calendar html quopri rlcompleter runpy
+ctypes msvcrt winreg nt _winapi _overlapped
 """.split())
-_SHADOWABLE_MODULES = (_PYTEST_IMPORTED_STDLIB - {"test"}) | frozenset(
-    {"pytest", "_pytest", "pluggy", "iniconfig", "packaging", "exceptiongroup", "tomli", "py"}
-)
+# Non-stdlib modules the same measurement shows a pytest run loading from sys.path: pytest and its dependencies
+# (pygments: _pytest/_io/terminalwriter.py; colorama: capture.py / terminalwriter.py on Windows) and the start-up
+# `.pth` hooks of virtualenv/uv environments (_virtualenv) and setuptools (_distutils_hack).
+_PYTEST_THIRD_PARTY = frozenset({
+    "pytest", "_pytest", "pluggy", "iniconfig", "packaging", "exceptiongroup", "tomli", "py",
+    "pygments", "colorama", "_virtualenv", "_distutils_hack",
+})
+_SHADOWABLE_MODULES = (_PYTEST_IMPORTED_STDLIB - {"test"}) | _PYTEST_THIRD_PARTY
 
 
 def _is_workflow_file(rel_path: str) -> bool:
     return rel_path.lower().startswith(".github/workflows/") and PurePosixPath(rel_path).suffix.lower() in (".yml", ".yaml")
 
 
-def _is_harness_file(rel_path: str, testpaths: tuple[str, ...] = ()) -> bool:
+def _is_action_file(rel_path: str) -> bool:
+    """A local (composite) action definition: `uses: ./` or `uses: ./.github/actions/x` runs it inside the job, so a
+    PR can inject PYTEST_ADDOPTS / NODE_OPTIONS into $GITHUB_ENV or change the gate's inputs there (REVIEW_AGY_FINAL
+    #7). `uses: ./<any dir>` is allowed, so the name counts at any depth."""
+    return PurePosixPath(rel_path).name.lower() in {"action.yml", "action.yaml"}
+
+
+def _is_test_dir_name(part: str) -> bool:
+    low = part.lower()
+    return low in {"tests", "test", "testing"} or low.startswith("test_") or low.endswith("_tests")
+
+
+def _testpath_relation(dir_parts: tuple[str, ...], testpaths: tuple[str, ...]) -> str:
+    """'inside' if a (lower-case) directory is a configured testpath or below one, 'parent' if it is a parent of one
+    (Python runs a parent package's __init__.py before the test package below it), else ''. Glob segments match
+    with fnmatch (`packages/*/qa`), REVIEW_AGY_FINAL #5a."""
+    found = ""
+    for tp in testpaths:
+        tp_parts = tuple(p for p in PurePosixPath(tp.strip("/").lower()).parts if p != ".")
+        if not tp_parts or not dir_parts:
+            continue  # `testpaths = .` is the whole repository; it makes no directory a test directory
+        n = min(len(dir_parts), len(tp_parts))
+        if all(fnmatchcase(dir_parts[i], tp_parts[i]) for i in range(n)):
+            if len(dir_parts) >= len(tp_parts):
+                return "inside"
+            found = "parent"
+    return found
+
+
+def _is_harness_file(rel_path: str, testpaths: tuple[str, ...] = (),
+                     production_modules: frozenset[str] = frozenset()) -> bool:
     pp = PurePosixPath(rel_path)
     name = pp.name.lower()
     if name in _HARNESS_NAMES or name.endswith(".pth") or _JS_TEST_CONFIG_RE.fullmatch(pp.name):
         return True
-    if _is_workflow_file(rel_path):  # policy item 90 (C6): a PR can weaken PYTEST_ADDOPTS / abstain-policy / mode here
+    if _is_workflow_file(rel_path) or _is_action_file(rel_path):  # policy item 90 (C6) and REVIEW_AGY_FINAL #7
         return True
     if rel_path.lower() == "test.py":  # a root test.py switches the runner from pytest to the script runner
         return True
     parts = pp.parts
-    importable = parts[1:] if len(parts) > 1 and parts[0] in {"src", "lib"} else parts
+    # `.lower()`: on a case-insensitive file system `SRC/` satisfies the runner's `(worktree / "src").is_dir()`
+    importable = parts[1:] if len(parts) > 1 and parts[0].lower() in {"src", "lib"} else parts
     if len(importable) == 1 and importable[0].endswith(".py") and importable[0][:-3] in _SHADOWABLE_MODULES:
         return True  # e.g. pytest.py, pluggy.py, hashlib.py
     if len(importable) == 2 and importable[1] == "__init__.py" and importable[0] in _SHADOWABLE_MODULES:
         return True  # e.g. _pytest/__init__.py
+    relation = _testpath_relation(tuple(p.lower() for p in parts[:-1]), testpaths)
+    in_test_dir = any(_is_test_dir_name(p) for p in parts[:-1]) or relation == "inside"
     if name == "__init__.py":
-        if any(part.lower() in {"tests", "test", "testing"} or part.lower().startswith("test_")
-               or part.lower().endswith("_tests") for part in parts[:-1]):
-            return True
-        return any(rel_path.startswith(tp.strip("/") + "/") for tp in testpaths if tp.strip("/"))
+        return in_test_dir or relation == "parent"
+    if in_test_dir and name.endswith(".py") and pp.name[:-3] in (_SHADOWABLE_MODULES | production_modules):
+        # pytest's default `prepend` import mode puts a test directory without __init__.py first on sys.path, so
+        # tests/billing.py replaces the root billing.py and tests/hashlib.py the stdlib one (REVIEW_AGY_FINAL #5b)
+        return True
     return False
 
 
@@ -255,7 +301,7 @@ def _is_noted_only(rel_path: str) -> bool:
 
 
 # package.json keys, besides scripts.test*, that change how JS tests are compiled, resolved or configured.
-_PACKAGE_JSON_TEST_KEYS = ("jest", "vitest", "mocha", "babel", "imports", "exports", "type", "main")
+_PACKAGE_JSON_TEST_KEYS = ("jest", "vitest", "mocha", "babel", "imports", "exports", "type", "main", "module", "browser")
 
 
 def _test_part_changed(repo_dir: Path, base: str, head: str, rel_path: str) -> str:
@@ -277,10 +323,28 @@ def _test_part_changed(repo_dir: Path, base: str, head: str, rel_path: str) -> s
                       if isinstance(sc, dict) else (sc or {}))  # no `scripts` key and `scripts: {}` are the same
             extra = ({k: data.get(k) for k in _PACKAGE_JSON_TEST_KEYS} if isinstance(data, dict) else None)
             return picked, extra
-        return ("scripts.test / jest / vitest / mocha / babel / imports / exports / type / main"
-                if scripts(old) != scripts(new) else "")
+        return ("scripts.test / " + " / ".join(_PACKAGE_JSON_TEST_KEYS) if scripts(old) != scripts(new) else "")
     except Exception:  # unreadable or unparsable: cannot tell, so treat as test-running
         return "unreadable, treated as test-running"
+
+
+def _top_level_modules(repo_dir: Path, revs: tuple[str, ...]) -> frozenset[str]:
+    """Names importable from the repository root, `src/` and `lib/` (modules and directories) at either revision:
+    a same-named module directly in a test directory shadows them (REVIEW_AGY_FINAL #5b)."""
+    names: set[str] = set()
+    for rev in revs:
+        for prefix in ("", "src", "lib"):
+            try:
+                raw = _run_git(repo_dir, ["ls-tree", "-z", "--name-only", f"{rev}:{prefix}" if prefix else rev])
+            except GitInputError:
+                continue  # no such directory at this revision
+            for entry in raw.split(b"\0"):
+                item = entry.decode("utf-8", "replace")
+                if item.endswith(".py"):
+                    names.add(item[:-3])
+                elif item and "." not in item:
+                    names.add(item)
+    return frozenset(names)
 
 
 def _summarise(files: list[str]) -> str:
@@ -338,9 +402,10 @@ def unchecked_change_reasons(
     # The harness decides how the whole checkout's tests run, so it is looked for in ALL changes: --include /
     # --exclude only narrow what is analysed, they never hide a file that still runs.
     harness_seen: set[str] = set()
+    production = _top_level_modules(repo_dir, (base, head))
     for ch in all_changes:
         for p in paths_of(ch):
-            if _is_harness_file(p, testpaths):
+            if _is_harness_file(p, testpaths, production):
                 harness.append(p)
                 harness_seen.add(p)
             elif PurePosixPath(p).name.lower() in {"pyproject.toml", "package.json"}:
@@ -377,8 +442,9 @@ def unchecked_change_reasons(
         reasons.append(
             "HARNESS_FILES_CHANGED: not checked, the PR changes files that control how the tests run "
             f"(conftest, pytest/tox/setup config, the test part of pyproject.toml/package.json, JS test configs, "
-            f"sitecustomize, .pth, test-package __init__, a root test.py, .github/workflows/*.yml, modules that shadow "
-            f"pytest or the standard modules pytest imports) "
+            f"sitecustomize, .pth, test-package __init__ and its testpaths parents, a root test.py, "
+            f".github/workflows/*.yml, local action.yml, modules that shadow pytest, its dependencies, the standard "
+            f"modules pytest imports or (from a test directory) a production module) "
             f"{_summarise(harness)}; mutants cannot be judged against a harness the PR itself rewrote"
         )
     if lang:
@@ -691,6 +757,10 @@ def ast_scopes_for_lines(
             elif isinstance(child, ast.ClassDef):
                 cname = f"{prefix}.{child.name}" if prefix else child.name
                 _walk(child, cname)
+            else:
+                # if/for/while/with/try/match bodies: a def there is a scope too (the nested_hit / outer logic above
+                # already removed its lines from the enclosing function, so not descending here lost them)
+                _walk(child, prefix)
 
     _walk(tree, "")
 

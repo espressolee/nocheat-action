@@ -249,6 +249,8 @@ def _evaluate_calibrated_gate_mutation_core(
         if test_degraded:
             reasons.append("ZERO_MUTABLE_AST_NODES_WITH_DEGRADED_TEST")
             return "ABSTAIN", reasons
+        if battery.unavailable_mutants:
+            return None, reasons  # mutants existed but none could run: MUTANT_RUNNER_UNAVAILABLE, not "no logic"
         reasons.append("NO_MUTABLE_LOGIC_DIFF")
         return None, reasons
     return None, reasons

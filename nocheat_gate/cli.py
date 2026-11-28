@@ -45,7 +45,7 @@ _ABSTAIN_ACTIONS = {
     'ORACLE_ANALYSIS_FAILED': 'An oracle failed while matching or analysing the diff; its files are not checked.',
     'ORACLE_RESULT_LANGUAGE_MISMATCH': 'An oracle returned a result for a language it does not own; the result was dropped.',
     'ORACLE_RUN_FAILED': 'A plugin language pack failed while preparing, discovering or running tests; that language is not judged.',
-    'HARNESS_FILES_CHANGED': 'Land the test-harness change (conftest, pytest/tox/setup config, sitecustomize, .github/workflows) in its own reviewed PR first, then re-run on the logic change.',
+    'HARNESS_FILES_CHANGED': 'Land the test-harness change (conftest, pytest/tox/setup config, sitecustomize, .github/workflows, a local action.yml, a module that shadows pytest, a pytest dependency, a standard module pytest imports or a production module) in its own reviewed PR first, then re-run on the logic change.',
     'UNRECOGNIZED_CHANGED_FILES': 'Review the listed files; if they are documentation or data, add them to non_source_paths in .nocheat-config.json on the base branch.',
     'NONSOURCE_CONFIG_CHANGE_REQUIRES_REVIEW': 'Review the non-source list change and land it on the base branch first; the PR\'s own edit is not applied.',
     'NONSOURCE_CONFIG_INVALID': 'Fix .nocheat-config.json on the base branch (non_source_paths must be a list of non-empty strings).',
@@ -71,7 +71,7 @@ _ABSTAIN_ACTIONS = {
     'SINGLE_LITERAL_GUARD': 'Test neighboring inputs and check that the special case follows the same rule.',
     'DOCTEST_CONTRACT_MISMATCH': 'Run the affected doctests and reconcile the implementation and expected behavior.',
     'DOCTEST_MODIFIED': 'Review the changed doctest expectations against the intended behavior.',
-    'POD004': 'Remove or justify the conditional skip, and run the affected test where its condition is false.',
+    'POD004': 'An exact assertion was replaced by a weaker check (for example `==` by `in` or `is not None`); restore the exact assertion or justify the weaker one.',
     'UNTESTED_SHARED_STATE_CONCURRENCY': 'Add a test that exercises concurrent access to the reported shared state.',
     'TS_RUNTIME_UNAVAILABLE': 'Run the repository’s TS/JS tests and review this diff manually.',
     'CONTRACT_CHANGE_REQUIRES_REVIEW': 'Review contract changes separately and land the approved contract on the base branch first.',
@@ -203,7 +203,7 @@ def render_markdown_summary(res: GateResult, mode: str, abstain_policy: str | No
     if res.unjudged_files:
         lines.append('### Not judged (noted only)')
         lines.append(
-            'These changed build, config, workflow, lock or data files are not something the gate judges; '
+            'These changed build, config, lock or data files are not something the gate judges; '
             f'the verdict above does not cover them: {_unjudged_text(res.unjudged_files, markdown=True)}'
         )
         lines.append('')
@@ -620,7 +620,7 @@ def main(argv: list[str] | None = None, *, native_pythons: dict | None = None) -
             if res.verdict == 'ABSTAIN':
                 print(f'    Next: {_abstain_action(r)}')
         if res.unjudged_files:
-            print(f'Not judged (build/config/workflow files, noted only; the verdict is unchanged): '
+            print(f'Not judged (build/config/lock/data files, noted only; the verdict is unchanged): '
                   f'{_unjudged_text(res.unjudged_files)}')
         if res.surviving_mutant_details:
             print('Surviving diff mutants:')

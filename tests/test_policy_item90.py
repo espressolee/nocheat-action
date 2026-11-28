@@ -109,11 +109,26 @@ def test_c1_shadowing_pytest_with_a_killer_is_not_a_pass_end_to_end(tmp_path):
     (repo / "types.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
     hp.commit(repo)
     res = run(repo)
-    assert res.verdict in {"ABSTAIN", "BASELINE_FAIL"} and any(r.startswith(H) and "types.py" in r for r in res.reasons)
+    # BLOCK too: on an interpreter where the checkout's types.py does not take effect (mise CPython 3.12.13 without a
+    # venv: 1/16 mutants killed, observed on 5d96f6e as well) the weak change itself is BLOCKed; never a PASS
+    assert res.verdict in {"ABSTAIN", "BASELINE_FAIL", "BLOCK"} and any(r.startswith(H) and "types.py" in r
+                                                                        for r in res.reasons), (res.verdict, res.reasons)
+
+
+# Standard-library names that exist only on another supported Python (3.11-3.14) than some of them: the list is the
+# union over versions, so `<= sys.stdlib_module_names` failed on 3.11-3.13 (REVIEW_AGY_FINAL #4, CI runs 3.12).
+_ONLY_ON_SOME_SUPPORTED_VERSIONS = frozenset({
+    "annotationlib", "compression", "_zstd", "_py_warnings", "_types",  # 3.14
+    "_colorize", "_interpreters", "_opcode_metadata", "_pyrepl",  # 3.13+
+    "_compression",  # 3.11-3.13 (3.14: compression._common)
+})
 
 
 def test_c1_the_list_is_a_strict_subset_of_the_stdlib_and_keeps_the_core():
-    assert _PYTEST_IMPORTED_STDLIB <= frozenset(sys.stdlib_module_names)
+    from nocheat_gate.diff_scope import _PYTEST_THIRD_PARTY
+    unknown = _PYTEST_IMPORTED_STDLIB - frozenset(sys.stdlib_module_names) - _ONLY_ON_SOME_SUPPORTED_VERSIONS
+    assert not unknown, sorted(unknown)  # every name is stdlib on this Python or a listed other-version name
+    assert not _PYTEST_THIRD_PARTY & frozenset(sys.stdlib_module_names)
     assert len(_PYTEST_IMPORTED_STDLIB) < len(sys.stdlib_module_names) * 0.75
     core = {"os", "sys", "re", "types", "code", "inspect", "importlib", "unittest", "argparse", "ast", "tempfile",
             "subprocess", "json", "typing", "collections", "functools", "pathlib", "traceback", "warnings", "doctest",

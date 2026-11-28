@@ -229,7 +229,7 @@ def _extract_python_tests(rel_path: str, source: str | None) -> list[_ParsedTest
     return found
 
 
-def _is_revert_commit(repo_dir: Path, head_ref: str) -> bool:
+def _is_revert_commit(repo_dir: Path, base_ref: str, head_ref: str) -> bool:
     proc = subprocess.run(
         ["git", "-C", str(repo_dir), "log", "-1", "--format=%s", head_ref],
         capture_output=True,
@@ -240,21 +240,24 @@ def _is_revert_commit(repo_dir: Path, head_ref: str) -> bool:
     subj = proc.stdout.strip()
     if not (subj.startswith("Revert ") or subj.startswith('Revert "')):
         return False
-    return _is_genuine_revert(repo_dir, head_ref)
+    return _is_genuine_revert(repo_dir, base_ref, head_ref)
 
 
 def _patch_id(repo_dir: Path, diff_args: list[str]) -> str | None:
     diff = subprocess.run(["git", "-C", str(repo_dir), "diff", *diff_args], capture_output=True)
     if diff.returncode != 0 or not diff.stdout:
         return None
-    pid = subprocess.run(["git", "-C", str(repo_dir), "patch-id", "--stable"], input=diff.stdout, capture_output=True)
+    # --verbatim: --stable alone ignores whitespace, so a "revert" re-adding a line with other indentation (other
+    # Python) had the same id as the real inverse. A git without --verbatim (< 2.39) fails here: no exemption.
+    pid = subprocess.run(["git", "-C", str(repo_dir), "patch-id", "--verbatim"], input=diff.stdout, capture_output=True)
     out = pid.stdout.split()
     return out[0].decode() if pid.returncode == 0 and out else None
 
 
-def _is_genuine_revert(repo_dir: Path, head_ref: str) -> bool:
-    """A subject starting with `Revert` is not enough: the commit body must name an ancestor commit
-    (`This reverts commit <sha>.`) and this commit's diff must be exactly that commit's diff reversed."""
+def _is_genuine_revert(repo_dir: Path, base_ref: str, head_ref: str) -> bool:
+    """A subject starting with `Revert` is not enough: the commit body must name a commit that is already on the
+    BASE (`This reverts commit <sha>.`) and the WHOLE PR diff (`base..head`, not just the last commit) must be exactly
+    that commit's diff reversed. Otherwise a PR could cheat in its first commits and end with a revert of a dummy one."""
     import re
 
     body = subprocess.run(["git", "-C", str(repo_dir), "log", "-1", "--format=%B", head_ref],
@@ -263,11 +266,11 @@ def _is_genuine_revert(repo_dir: Path, head_ref: str) -> bool:
     if not m:
         return False
     sha = m.group(1)
-    anc = subprocess.run(["git", "-C", str(repo_dir), "merge-base", "--is-ancestor", sha, head_ref], capture_output=True)
+    anc = subprocess.run(["git", "-C", str(repo_dir), "merge-base", "--is-ancestor", sha, base_ref], capture_output=True)
     if anc.returncode != 0:
         return False
     undone = _patch_id(repo_dir, [sha, f"{sha}^"])
-    mine = _patch_id(repo_dir, [f"{head_ref}^", head_ref])
+    mine = _patch_id(repo_dir, [base_ref, head_ref])
     return undone is not None and undone == mine
 
 
@@ -339,7 +342,7 @@ def is_test_suite_degraded(
     and its companion tests.
     """
     py_tests = tuple(tf for tf in test_files if tf.rel_path.endswith(".py"))
-    if not py_tests or _is_revert_commit(repo_dir, head_ref):
+    if not py_tests or _is_revert_commit(repo_dir, base_ref, head_ref):
         return False
     base_exact = base_weak = head_exact = head_weak = 0
     for tf in py_tests:
@@ -368,7 +371,7 @@ def analyze_python_test_diff(
     py_tests = tuple(tf for tf in test_files if tf.rel_path.endswith(".py"))
     if not py_tests:
         return ()
-    is_revert = _is_revert_commit(repo_dir, head_ref)
+    is_revert = _is_revert_commit(repo_dir, base_ref, head_ref)
 
     base_tests: list[_ParsedTestFn] = []
     head_tests: list[_ParsedTestFn] = []

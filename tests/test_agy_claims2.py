@@ -195,9 +195,11 @@ def test_c22_the_real_ts_pack_prepares_the_workspace_through_the_gate(tmp_path, 
         def analyze_diff(self, *a):
             return LanguageAnalysisResult(language="ts_js")
 
-    repo = scenario(tmp_path, edit=changed({"a.ts": "export const a = 1;\n"}))
+    repo = scenario(tmp_path, edit=changed({"pkg/a.ts": "export const a = 1;\n"}))
     run(repo, oracle_registry=OracleRegistry((PythonLanguageOracle(), TsWithResult())))
     assert calls, "gate did not call the TS pack's prepare_workspace"
+    # REVIEW_AGY_FINAL #8b: and it must hand over the changed paths (subpackage node_modules mounting needs them)
+    assert len(calls[0]) >= 3 and "pkg/a.ts" in calls[0][2], calls
 
 
 # ===== audit A1-A6 (nocheat-action section, claims against v0.1.7; re-tested on the lane) ==============================
@@ -292,8 +294,10 @@ def test_a6_a_stateful_contract_does_not_crash_on_modules_that_do_not_exist(tmp_
         "counter.py": "class Counter:\n    def __init__(self):\n        self.n = 0\n    def inc(self):\n        self.n += 1\n        return self.n\n",
         ".nocheat-contracts.json": json.dumps({"contracts": [{
             "target": "counter:Counter", "initial": {}, "model": {"n": 0},
-            "operations": [{"method": "inc", "updates": {"n": "n + 1"}, "ensures": "result == n + 1"}], "max_steps": 2}]}),
+            # REVIEW_AGY_FINAL #8d: `result == n` (n is the updated model); the earlier `result == n + 1` was violated
+            # by the baseline itself, so any verdict was accepted and the test held nothing
+            "operations": [{"method": "inc", "updates": {"n": "n + 1"}, "ensures": "result == n"}], "max_steps": 2}]}),
     }
     edit = changed({"counter.py": "class Counter:\n    def __init__(self):\n        self.n = 0\n    def inc(self):\n        self.n += 2\n        return self.n\n"})
     res = run(scenario(tmp_path, base, edit))  # must return a verdict, not raise ModuleNotFoundError
-    assert res.verdict in {"BLOCK", "ABSTAIN", "PASS"}
+    assert res.verdict == "BLOCK", (res.verdict, res.reasons)  # the contract catches `n += 2`

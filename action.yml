@@ -4,7 +4,7 @@ author: 'NoCheat'
 
 inputs:
   mode:
-    description: 'Operation mode: "observe" (shadow report only, exit 0) or "enforce" (exit 2 on BLOCK, exit 1 on BASELINE_FAIL, exit 3 on ABSTAIN unless abstain-policy is "warn")'
+    description: 'Operation mode: "observe" (shadow report only, exit 0) or "enforce" (exit 2 on BLOCK, exit 1 on BASELINE_FAIL, exit 3 on ABSTAIN unless abstain-policy is "warn"). Both modes exit 4 when the gate refuses a pull_request_target or workflow_run event.'
     required: false
     default: 'observe'
   abstain-policy:

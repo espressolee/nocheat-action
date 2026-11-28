@@ -356,6 +356,23 @@ def _refuse_committed_node_modules_links(worktree: Path) -> None:
                 raise WorkspaceMountError(f"NODE_MODULES_SYMLINK_COMMITTED: {rel} -> {os.readlink(p)}")
 
 
+def _refuse_mount_dir_outside(worktree: Path, sub_dir: Path) -> None:
+    """A package directory that receives a node_modules copy must be a real directory inside the run: a directory
+    symlink committed by the PR (`library -> /outside`) on the way would send the copy (or its cleanup) outside
+    the run (REVIEW_AGY_FINAL #6)."""
+    rel = sub_dir.relative_to(worktree)
+    p = worktree
+    for part in rel.parts:
+        p = p / part
+        if p.is_symlink():
+            raise WorkspaceMountError(
+                f"NODE_MODULES_SYMLINK_COMMITTED: {p.relative_to(worktree).as_posix()} -> {os.readlink(p)} "
+                f"(directory on the way to {rel.as_posix()}/node_modules)")
+    run, real = os.path.realpath(worktree), os.path.realpath(sub_dir)
+    if real != run and not real.startswith(run + os.sep):
+        raise WorkspaceMountError(f"NODE_MODULES_LINK_OUTSIDE_COPY: {rel.as_posix()} -> {real}")
+
+
 def _ensure_vitest_node_modules(worktree: Path) -> None:
     nm = worktree / "node_modules"
     if not nm.exists() and not nm.is_symlink() and _SHARED_NODE_MODULES.exists():
@@ -399,7 +416,10 @@ def prepare_ts_js_workspace(
             host_sub_nm = resolved_host / parent / "node_modules"
             wt_sub_dir = worktree / parent
             wt_sub_nm = wt_sub_dir / "node_modules"
-            if host_sub_nm.is_dir() and wt_sub_dir.is_dir() and not wt_sub_nm.exists() and not wt_sub_nm.is_symlink():
+            if not host_sub_nm.is_dir():
+                continue
+            _refuse_mount_dir_outside(worktree, wt_sub_dir)
+            if wt_sub_dir.is_dir() and not wt_sub_nm.exists() and not wt_sub_nm.is_symlink():
                 mount_node_modules(host_sub_nm, wt_sub_nm, root=worktree)
 
     # Scan depth-1 and depth-2 workspace subpackages (e.g. library/node_modules, packages/*/node_modules)
@@ -410,6 +430,7 @@ def prepare_ts_js_workspace(
             rel_parent = host_sub_nm.parent.relative_to(resolved_host)
             wt_sub_dir = worktree / rel_parent
             wt_sub_nm = wt_sub_dir / "node_modules"
+            _refuse_mount_dir_outside(worktree, wt_sub_dir)
             if wt_sub_dir.is_dir() and not wt_sub_nm.exists() and not wt_sub_nm.is_symlink():
                 mount_node_modules(host_sub_nm, wt_sub_nm, root=worktree)
 

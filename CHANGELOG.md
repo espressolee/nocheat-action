@@ -1,8 +1,45 @@
 # Changelog
 
-## Unreleased (no version bump; the release is the owner's call)
+## Unreleased (v0.1.8 candidate; no version bump, no tag: the release is the owner's call)
 
 ### Behaviour changes: inputs that used to PASS or exit 0 and now do not
+
+- **Final review repairs (REVIEW_AGY_FINAL, 2026-11-29), each reproduced by a failing test first
+  (`tests/test_review_agy_final.py`).** This item overrides the items below where they differ.
+  (1) *Shadowing list re-measured the way the gate runs pytest.* `tests/measure_pytest_stdlib_imports.py` now runs
+  `python -B -m pytest` in a subprocess (the gate's own command, passing and failing suite) and dumps
+  `sys.modules` at exit. On CPython 3.11/3.12/3.13 (venv), 3.12 (no venv) and 3.14 with pytest 9.1.1 it found
+  modules the earlier in-process 3.14-only measurement missed: `_compression` (3.11–3.13 `bz2`/`lzma`; a
+  `_compression.py` killer turned a weak-test `BLOCK` into `PASS` on 3.12), `calendar`, `html`, `quopri`,
+  `rlcompleter`, `runpy` (frozen in release builds, so not exploitable there; listed for `frozen_modules=off`), and
+  non-stdlib `pygments` (pytest 9 imports it at start-up), `_virtualenv` and `_distutils_hack` (`.pth` start-up
+  hooks). Windows-only `ctypes`, `msvcrt`, `winreg`, `nt`, `_winapi`, `_overlapped` and `colorama` are added from the
+  sources (not measured: no Windows runner here). 177 standard-library names plus 12 others. `sysconfig` was
+  claimed and is **not** added: `site.py` on 3.11–3.14 does not import it, and the non-venv run agrees.
+  `src/` and `lib/` are matched in any letter case (`SRC/pytest.py` on a case-insensitive file system).
+  The list check in `tests/test_policy_item90.py` no longer fails on 3.11–3.13 (it required 3.14-only names to
+  be in the running Python's `sys.stdlib_module_names`; CI runs 3.12).
+  (2) *Revert exemption:* `Revert` now exempts the test-weakening checks (`POD001`/`POD003`/`POD004`, degraded
+  suite) only if the reverted commit is already on the **base** and the **whole PR diff** `base..head` is its
+  exact inverse (`git patch-id --verbatim`; `--stable` ignored whitespace). Before, a PR "drop a test → touch
+  README → `git revert HEAD`" was exempt and gave `PASS`.
+  (3) *Nested defs:* a `def`/`class` inside `if`/`for`/`while`/`with`/`try`/`match` in a function now gets its own
+  mutation scope; before, its changed lines were dropped (2 mutants instead of 19, `PASS`).
+  (4) *Harness paths:* with `testpaths`, the `__init__.py` of every directory above a testpath (`qa/__init__.py`
+  for `qa/sub`) and glob testpaths (`packages/*/qa`) are harness, letter case ignored; a module directly in a test
+  directory (`tests/`, `test/`, `testing/`, `test_*`, `*_tests`, a testpath) that is named like a top-level
+  production module or a shadowable module (`tests/billing.py`, `tests/hashlib.py`) is harness (pytest's `prepend`
+  import mode puts that directory first on `sys.path`). Both gave `PASS` before.
+  (5) *Local actions:* `action.yml` / `action.yaml` at any depth (root, `.github/actions/**`, any `uses: ./dir`)
+  is kind 1 like a workflow (it was kind 2, `PASS`).
+  (6) *JS/TS:* `package.json` `module` and `browser`, `vitest.workspace.*` and `jsconfig*.json` are test-running
+  (were kind 2, `PASS`).
+  (7) *node_modules mount:* a package directory that would receive a `node_modules` copy must not be (or sit
+  under) a symlink committed by the PR and must resolve inside the run; otherwise `NODE_MODULES_SYMLINK_COMMITTED`
+  (before, `library -> /outside` got the copy written outside the run).
+  (8) When every mutant was unavailable, the reasons no longer also say `NO_MUTABLE_LOGIC_DIFF`. Wording: `explain
+  POD004` describes weakened assertions (it described a conditional skip); the "Not judged" texts no longer list
+  workflow files; the observe-mode exit `4` for refused events is in the README table and `action.yml`.
 
 - **Owner policy, item 90 (2026-11-29): workflows blocked, stdlib shadowing narrowed, two limits stated.**
   This item overrides the two items below where they differ.
