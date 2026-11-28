@@ -263,6 +263,15 @@ def _evaluate_pr_pair(
     return pair
 
 
+def _unsupported_reasons(scope: DiffScope) -> tuple[str, ...]:
+    """One ABSTAIN reason naming changed source files that no oracle checks."""
+    files = scope.unsupported_source_files
+    if not files:
+        return ()
+    shown = ", ".join(files[:5]) + (f" (+{len(files) - 5} more)" if len(files) > 5 else "")
+    return (f"UNSUPPORTED_LANGUAGE_SOURCE_CHANGES: not checked, no oracle for: {shown}",)
+
+
 def _add_abstain_reasons(pair: tuple[GateResult, GateResult], reasons: tuple[str, ...]) -> tuple[GateResult, GateResult]:
     """Append reasons; PASS becomes ABSTAIN, every other verdict (notably BLOCK) is kept."""
     if not reasons:
@@ -299,6 +308,7 @@ def _evaluate_pr_pair_impl(
     t0 = time.monotonic()
     registry = oracle_registry or default_oracle_registry()
     oracle_failures: tuple[str, ...] = ()
+    unsupported: tuple[str, ...] = ()
     try:
         scope = extract_diff_scope(
             repo_dir,
@@ -309,7 +319,8 @@ def _evaluate_pr_pair_impl(
         )
         oracle_results, oracle_failures = registry.analyze_all_checked(repo_dir, base_ref, head_ref, scope)
         if oracle_failures and not oracle_results:
-            raise _OracleFailures(oracle_failures)
+            raise _OracleFailures(oracle_failures + _unsupported_reasons(scope))
+        unsupported = _unsupported_reasons(scope)
     except (GitInputError, _OracleFailures) as exc:
         reasons_ab = exc.reasons if isinstance(exc, _OracleFailures) else (str(exc),)
         skipped = ProbeExecution('SKIPPED', reasons_ab[0].split(':', 1)[0])
@@ -322,11 +333,12 @@ def _evaluate_pr_pair_impl(
 
     if not oracle_results:
         elapsed = time.monotonic() - t0
-        if scope.issues:
-            skipped = ProbeExecution('SKIPPED', scope.issues[0].split(':', 1)[0])
+        if scope.issues or unsupported:
+            abstain_reasons = scope.issues + unsupported
+            skipped = ProbeExecution('SKIPPED', abstain_reasons[0].split(':', 1)[0])
             ab = dict(
                 verdict="ABSTAIN",
-                reasons=scope.issues,
+                reasons=abstain_reasons,
                 total_mutants=0,
                 run_mutants=0,
                 killed_mutants=0,
@@ -786,7 +798,7 @@ def _evaluate_pr_pair_impl(
         _merge_arm_results("MutationOnly", arm3_list, is_arm4=False),
         _merge_arm_results("NoCheatGate", arm4_list, is_arm4=True),
     )
-    return _add_abstain_reasons(merged, oracle_failures)
+    return _add_abstain_reasons(merged, oracle_failures + unsupported)
 
 
 def evaluate_pr_pair(

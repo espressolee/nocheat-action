@@ -69,6 +69,24 @@ class DiffScope:
     pytest_python_files: tuple[str, ...] | None = None
     pytest_testpaths: tuple[str, ...] = ()
     issues: tuple[str, ...] = ()
+    # Changed paths (after include/exclude) in a programming language no oracle checks.
+    unsupported_source_files: tuple[str, ...] = ()
+
+
+# Extensions of programming languages that no built-in oracle analyses. This is a new, deliberately
+# short list (compiled and scripting languages); docs, config, data and binaries are not in it.
+_UNSUPPORTED_SOURCE_EXTENSIONS = (
+    ".go", ".rs", ".java", ".kt", ".kts", ".scala", ".groovy", ".rb", ".php", ".pl", ".lua", ".r",
+    ".jl", ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".cs", ".fs", ".vb", ".swift", ".m",
+    ".mm", ".dart", ".ex", ".exs", ".erl", ".hs", ".clj", ".ml", ".sh", ".bash", ".zsh", ".ps1",
+)
+
+
+def _is_unsupported_source(rel_path: str) -> bool:
+    parts = PurePosixPath(rel_path).parts
+    if parts and parts[0] in {"fixtures", "testdata", "__fixtures__"}:
+        return False
+    return rel_path.lower().endswith(_UNSUPPORTED_SOURCE_EXTENSIONS)
 
 
 _TS_JS_EXTENSIONS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
@@ -754,4 +772,7 @@ def extract_diff_scope(
         pytest_python_files=collection.patterns,
         pytest_testpaths=collection.paths,
         issues=tuple(dict.fromkeys(issues)),
+        unsupported_source_files=tuple(sorted({
+            p for ch in changes for p in (ch.rel_path, ch.old_rel_path) if p and _is_unsupported_source(p)
+        })),
     )

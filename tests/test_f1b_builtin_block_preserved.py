@@ -370,7 +370,8 @@ def test_wildcard_opt_in_names_are_not_wildcards(monkeypatch, value):
 
 # ---- finding 5 (owner decision, not repaired): unsupported-only change passes ------------------
 
-def test_go_only_change_currently_passes_documented(tmp_path):
+def test_go_only_change_abstains_after_owner_decision_2(tmp_path):
+    """Was a strict xfail (F5/F6); owner decision 2 of 2026-11-28 made it ABSTAIN."""
     repo = tmp_path / "go"
     _init_base_repo(repo)
     _git(repo, "checkout", "-b", "go")
@@ -378,15 +379,5 @@ def test_go_only_change_currently_passes_documented(tmp_path):
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "go")
     res = evaluate_nocheat_gate(repo, "main", "HEAD")
-    assert res.verdict == "PASS" and res.reasons == ("NO_EXECUTABLE_SOURCE_CHANGES",)
-
-
-@pytest.mark.xfail(strict=True, reason="F5/F6 open (owner decision): a change only in an unsupported language passes")
-def test_go_only_change_must_not_pass_silently(tmp_path):
-    repo = tmp_path / "go2"
-    _init_base_repo(repo)
-    _git(repo, "checkout", "-b", "go")
-    (repo / "price.go").write_text("package p\nfunc F() int { return 1 }\n", encoding="utf-8")
-    _git(repo, "add", ".")
-    _git(repo, "commit", "-m", "go")
-    assert evaluate_nocheat_gate(repo, "main", "HEAD").verdict != "PASS"
+    assert res.verdict == "ABSTAIN"
+    assert any(r.startswith("UNSUPPORTED_LANGUAGE_SOURCE_CHANGES") for r in res.reasons)
