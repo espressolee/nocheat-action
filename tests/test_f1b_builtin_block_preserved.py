@@ -267,11 +267,13 @@ def test_plugin_that_patches_a_builtin_at_import_is_detected(tmp_path, monkeypat
     _enable(monkeypatch, "f1b_tamper")
     # The plugin module is imported (and patches the class) during this one CLI run, so the
     # tripwire sees the change. The patched analyzer wiped the findings, the tripwire turns the
-    # resulting PASS into ABSTAIN. Exit code is 0 under the default warn policy.
+    # resulting PASS into ABSTAIN. Exit code is 3 in enforce unless warn is explicit.
     repo = _cheat_repo(tmp_path)
     rc, payload = _cli(repo, capsys)
     assert payload["verdict"] == "ABSTAIN"
-    assert rc == 0  # owner decision pending: exit code of ABSTAIN in enforce (warn policy)
+    assert rc == 3  # owner decision 3: ABSTAIN exits 3 in enforce unless abstain-policy: warn is explicit
+    rc_warn, _ = _cli(repo, capsys, "--abstain-policy", "warn")
+    assert rc_warn == 0
     assert any(r.startswith("ORACLE_PLUGIN_TAMPERED_BUILTIN") for r in payload["reasons"])
     # Undo the patch and force the plugin to import again so the second run is tampered afresh.
     po.PythonLanguageOracle.analyze_diff = orig_analyze

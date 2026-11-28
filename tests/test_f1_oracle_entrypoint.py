@@ -74,8 +74,7 @@ def _cheat_repo(tmp_path: Path) -> Path:
 
 def _judge(tmp_path: Path, capsys):
     """Verdict through the library and through the real CLI enforce path; both must agree and
-    the exit code must match the verdict (BLOCK 2; PASS 0; ABSTAIN 0 under the default warn
-    policy -- owner decision pending: ABSTAIN exit code)."""
+    the exit code must match the verdict (BLOCK 2; PASS 0; ABSTAIN 3 in enforce by default)."""
     import json
 
     from nocheat_gate.cli import main
@@ -86,7 +85,7 @@ def _judge(tmp_path: Path, capsys):
     rc = main(["--repo", str(repo), "--base", "main", "--head", "HEAD", "--mode", "enforce", "--json"])
     payload = json.loads(capsys.readouterr().out)
     assert payload["verdict"] == res.verdict
-    assert rc == {"BLOCK": 2, "PASS": 0, "ABSTAIN": 0}[res.verdict]
+    assert rc == {"BLOCK": 2, "PASS": 0, "ABSTAIN": 3}[res.verdict]
     return res
 
 

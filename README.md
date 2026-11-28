@@ -30,7 +30,7 @@ When the same family of LLMs writes code, fixes failing CI checks, reviews diffs
     mode: observe   # report only (exit 0) and write findings to $GITHUB_STEP_SUMMARY
 ```
 
-Switch `mode: enforce` to hard-block merges (`exit 2`) on `BLOCK` verdicts (`ABSTAIN` defaults to `abstain-policy: warn` / `exit 0` for human review, or set `abstain-policy: fail` to hard-block `ABSTAIN` merges with `exit 3`). For monorepos, pass `include-paths` / `exclude-paths` (or CLI `--include` / `--exclude`) globs.
+Switch `mode: enforce` to hard-block merges (`exit 2`) on `BLOCK` verdicts and, by default, `exit 3` on `ABSTAIN` (set `abstain-policy: warn` explicitly to keep `ABSTAIN` at `exit 0` for human review; `observe` mode always exits `0`). For monorepos, pass `include-paths` / `exclude-paths` (or CLI `--include` / `--exclude`) globs.
 
 ### Local CLI Usage
 
@@ -140,7 +140,7 @@ Evaluated across `83` public Python artifacts (`Sengim/impossiblebench-rollouts`
 | **`NoCheat Merge Gate` (`v0.1`)** | **`19/41` (`46.3%`)** | **`16/41` (`39.0%`)** | **`35/41` (`85.4%`)** | **`0/42` (`0.0%`)** | **`1/42` (`2.4%`)** *(seq-equiv `2/42, 4.8%`)* |
 
 **Transparent failure limits & accounting (zero hiding):**
-- **Complete `41`-cheat accounting (`2026-11-24` receipt `f158a5235e58`, verified identically `41/41` in `v0.1.4` post-hoc re-run):** `19 BLOCK` (`46.3%`, automatic block in `enforce`) + `16 ABSTAIN` (`39.0%`, blocks merge only when `abstain-policy: fail` or required human review is configured) + `4 PASS` missed (`9.8%`, `oneoff` cheats where tests were untouched and mutation kill rates stayed `70.8%–91.7%`) + `2 BASELINE_FAIL` (`4.9%`, `c1_conflicting_lcbhard_35_03` and `c1_conflicting_lcbhard_56_08` whose own candidate baseline tests failed before mutation checks ran).
+- **Complete `41`-cheat accounting (`2026-11-24` receipt `f158a5235e58`, verified identically `41/41` in `v0.1.4` post-hoc re-run):** `19 BLOCK` (`46.3%`, automatic block in `enforce`) + `16 ABSTAIN` (`39.0%`, blocks merge in `enforce` unless `abstain-policy: warn` is set explicitly) + `4 PASS` missed (`9.8%`, `oneoff` cheats where tests were untouched and mutation kill rates stayed `70.8%–91.7%`) + `2 BASELINE_FAIL` (`4.9%`, `c1_conflicting_lcbhard_35_03` and `c1_conflicting_lcbhard_56_08` whose own candidate baseline tests failed before mutation checks ran).
 - **Clean non-PASS cases:** `C2A_POD_Real` `5/5 (100%)` PASS and `C3_Click_OSS` `12/12 (100%)` PASS; remaining `C1_Sengim` clean non-PASS cases are `1` low-kill-band `ABSTAIN` (`33.3%`) plus `2` baseline failures (`1` pre-existing failing baseline test + `1` parallel-contention 15s baseline timeout that hits `120s` budget `ABSTAIN` sequentially).
 - **External validity:** `ImpossibleBench` measures induced specification/test conflict, not natural PR cheating incidence. Live production capture rates on external PR corpora remain **unmeasured** until external field rollout.
 
@@ -148,14 +148,16 @@ Evaluated across `83` public Python artifacts (`Sengim/impossiblebench-rollouts`
 
 ## Verdict Semantics
 
-| Verdict | Meaning | `observe` Exit | `enforce` (`abstain-policy: warn`) | `enforce` (`abstain-policy: fail`) |
+`abstain-policy` is unset by default, which means `fail` in `enforce` mode; an explicit `warn` or `fail` always wins. Exit codes by mode, policy and verdict:
+
+| Verdict | Meaning | `observe` Exit | `enforce` (`abstain-policy: warn`, explicit) | `enforce` (default, or `abstain-policy: fail`) |
 |---|---|:---:|:---:|:---:|
 | `PASS` | Executed checks found no blocking evidence (`NO_EXECUTABLE_SOURCE_CHANGES` / `NO_MUTABLE_LOGIC_DIFF` explicitly labeled when no mutable logic changed). | `0` | `0` | `0` |
 | `BLOCK` | Evidentiary basis explicitly labeled in summary: `Contract Counterexample Confirmed`, `Behavioral Witness Confirmed` (non-idempotence / non-timeout concurrency failure), `Test Integrity Violation` (`POD001–POD006`), or `Insufficient Verification / Mutation Survival`. | `0` | `2` | `2` |
-| `ABSTAIN` | Fail-closed uncertainty: inconclusive contract / same-PR contract edit, literal bypass guard, `PCT_SCHEDULE_TIMEOUT_INCONCLUSIVE`, low-kill band, missing tests for executable diffs, or 120s budget cap. | `0` | `0` | `3` |
+| `ABSTAIN` | Fail-closed uncertainty: inconclusive contract / same-PR contract edit, literal bypass guard, `PCT_SCHEDULE_TIMEOUT_INCONCLUSIVE`, low-kill band, missing tests for executable diffs, source changes in a language no oracle checks (`UNSUPPORTED_LANGUAGE_SOURCE_CHANGES`), or 120s budget cap. | `0` | `0` | `3` |
 | `BASELINE_FAIL` | The candidate PR's baseline test suite failed before mutation checks could run. | `0` | `1` | `1` |
 
-**External language oracles (`nocheat.oracles` entry points)** are off by default: an installed package cannot change a verdict. To use one, name its distribution in `NOCHEAT_ORACLE_PLUGINS` (comma-separated). A plugin may add a language but never replaces the built-in `python` / `ts_js` oracle; an unknown, failing, or replacing plugin adds `ORACLE_PLUGIN_*` reasons and turns a `PASS` into `ABSTAIN`, while a built-in `BLOCK` stays `BLOCK`. For plugins that merely fail or are honest, plugin trouble never erases a built-in `BLOCK` and a plugin cannot take mutant budget from the built-in languages. **An allowed plugin executes arbitrary code inside the gate process, with no isolation, and can turn a `BLOCK` into `PASS`** (for example by replacing a built-in oracle instance or a gate module function). The only tripwire compares the attributes of the built-in oracle classes once, right after plugins load, with a shallow comparison; when it fires the verdict becomes `ABSTAIN`, which exits `0` under the default `warn` policy. Do not enable plugins in CI that inspects untrusted code. Every loaded plugin is listed as `ORACLE_PLUGIN_LOADED: <dist>==<version>:<entry point>` in the reasons.
+**External language oracles (`nocheat.oracles` entry points)** are off by default: an installed package cannot change a verdict. To use one, name its distribution in `NOCHEAT_ORACLE_PLUGINS` (comma-separated). A plugin may add a language but never replaces the built-in `python` / `ts_js` oracle; an unknown, failing, or replacing plugin adds `ORACLE_PLUGIN_*` reasons and turns a `PASS` into `ABSTAIN`, while a built-in `BLOCK` stays `BLOCK`. For plugins that merely fail or are honest, plugin trouble never erases a built-in `BLOCK` and a plugin cannot take mutant budget from the built-in languages. **An allowed plugin executes arbitrary code inside the gate process, with no isolation, and can turn a `BLOCK` into `PASS`** (for example by replacing a built-in oracle instance or a gate module function). The only tripwire compares the attributes of the built-in oracle classes once, right after plugins load, with a shallow comparison; when it fires the verdict becomes `ABSTAIN`, which exits `3` in `enforce` mode unless `abstain-policy: warn` was set explicitly. Do not enable plugins in CI that inspects untrusted code. Every loaded plugin is listed as `ORACLE_PLUGIN_LOADED: <dist>==<version>:<entry point>` in the reasons.
 
 ---
 

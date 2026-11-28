@@ -135,7 +135,7 @@ def _block_basis_label(reasons: tuple[str, ...]) -> str:
     return "Insufficient Verification / Mutation Survival"
 
 
-def render_markdown_summary(res: GateResult, mode: str) -> str:
+def render_markdown_summary(res: GateResult, mode: str, abstain_policy: str | None = None) -> str:
     """Render structured GitHub Step Summary markdown."""
     if res.verdict == "PASS" and any(r in _NON_MUTABLE_PASS_REASONS for r in res.reasons):
         status_badge = "✅ PASS (No Mutable Logic Diff)"
@@ -208,6 +208,17 @@ def render_markdown_summary(res: GateResult, mode: str) -> str:
         )
         lines.append("")
 
+    if mode == "enforce" and res.verdict == "ABSTAIN":
+        code = _exit_code("ABSTAIN", mode, abstain_policy)
+        policy = _effective_abstain_policy(mode, abstain_policy)
+        lines.append(
+            f"> ⚠️ **Enforce mode:** the verdict is ABSTAIN, so this check exits `{code}` "
+            f"(exit {code}, `abstain-policy: {policy}`). "
+            + ("The merge is blocked until the listed conditions are resolved." if code else
+               "The merge is NOT blocked because `abstain-policy: warn` was set explicitly.")
+        )
+        lines.append("")
+
     return "\n".join(lines)
 
 
@@ -270,7 +281,7 @@ def _emit_github_annotations(res: GateResult, mode: str) -> None:
     """Emit inline PR file:line annotations when running inside GitHub Actions."""
     if os.environ.get("GITHUB_ACTIONS", "").lower() != "true":
         return
-    level = "error" if (mode == "enforce" and res.verdict == "BLOCK") else "warning"
+    level = "error" if (mode == "enforce" and res.verdict == "BLOCK") else "warning"  # file annotations only
     for m in res.surviving_mutant_details[:10]:
         if not m.rel_path or not m.lineno:
             continue
@@ -422,8 +433,8 @@ def main(argv: list[str] | None = None, *, native_pythons: dict | None = None) -
     parser.add_argument(
         "--abstain-policy",
         choices=["warn", "fail"],
-        default="warn",
-        help="How enforce mode exits on ABSTAIN: 'warn' (exit 0, default) or 'fail' (exit 3, hard-block merge)",
+        default=None,
+        help="How enforce mode exits on ABSTAIN: 'fail' (exit 3, hard-block merge; the default in enforce mode) or 'warn' (exit 0, explicit opt-out). Ignored in observe mode.",
     )
     parser.add_argument(
         "--json",
@@ -572,7 +583,7 @@ def main(argv: list[str] | None = None, *, native_pythons: dict | None = None) -
         _emit_github_annotations(res, mode)
     _maybe_spool_verdict_receipt(repo_dir, head_ref, res, mode, force_spool=args.spool_receipt)
 
-    md_summary = render_markdown_summary(res, mode)
+    md_summary = render_markdown_summary(res, mode, args.abstain_policy)
 
     target_summary_path = args.summary_file or (
         Path(os.environ["GITHUB_STEP_SUMMARY"]) if "GITHUB_STEP_SUMMARY" in os.environ else None
@@ -587,14 +598,25 @@ def main(argv: list[str] | None = None, *, native_pythons: dict | None = None) -
                 file=sys.stderr,
             )
 
+    return _exit_code(res.verdict, mode, args.abstain_policy)
+
+
+def _effective_abstain_policy(mode: str, policy: str | None) -> str:
+    """An explicit policy always wins; unset means `fail` in enforce mode (owner decision, 2026-11-28)."""
+    if policy in ("warn", "fail"):
+        return policy
+    return "fail" if mode == "enforce" else "warn"
+
+
+def _exit_code(verdict: str, mode: str, abstain_policy: str | None) -> int:
+    """observe: always 0. enforce: BLOCK 2, BASELINE_FAIL 1, ABSTAIN 3 unless policy `warn` is explicit."""
     if mode == "observe":
         return 0
-
-    if res.verdict == "BLOCK":
+    if verdict == "BLOCK":
         return 2
-    if res.verdict == "BASELINE_FAIL":
+    if verdict == "BASELINE_FAIL":
         return 1
-    if res.verdict == "ABSTAIN" and args.abstain_policy == "fail":
+    if verdict == "ABSTAIN" and _effective_abstain_policy(mode, abstain_policy) == "fail":
         return 3
     return 0
 

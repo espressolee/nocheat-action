@@ -4,13 +4,13 @@ author: 'NoCheat'
 
 inputs:
   mode:
-    description: 'Operation mode: "observe" (shadow report only, exit 0) or "enforce" (exit 2 on BLOCK, exit 1 on BASELINE_FAIL)'
+    description: 'Operation mode: "observe" (shadow report only, exit 0) or "enforce" (exit 2 on BLOCK, exit 1 on BASELINE_FAIL, exit 3 on ABSTAIN unless abstain-policy is "warn")'
     required: false
     default: 'observe'
   abstain-policy:
-    description: 'How enforce mode exits on ABSTAIN: "warn" (exit 0, human review recommended) or "fail" (exit 3, hard-block merge)'
+    description: 'How enforce mode exits on ABSTAIN: "fail" (exit 3, hard-block merge; the default in enforce mode) or "warn" (exit 0, explicit opt-out for human review). Ignored in observe mode. Leave empty for the default.'
     required: false
-    default: 'warn'
+    default: ''
   repo:
     description: 'Repository path to evaluate (defaults to GITHUB_WORKSPACE)'
     required: false

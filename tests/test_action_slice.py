@@ -348,7 +348,7 @@ def test_action_yml_shell_execution_on_live_demo_repos(tmp_path: Path):
     assert 'billing.py:' in p3_enf.stdout and ' → + ' in p3_enf.stdout
 
     p4 = run_action(repos['pr4_contract_tamper'], 'enforce')
-    assert p4.returncode == 0
+    assert p4.returncode == 3  # ABSTAIN now exits 3 in enforce unless abstain-policy: warn is explicit
     assert 'land the approved contract on the base branch first' in p4.stdout
     assert summary.exists()
     markdown = summary.read_text(encoding='utf-8')
@@ -584,7 +584,8 @@ def test_review_custom_probe_status_and_snapshot_isolation(tmp_path, capsys, thr
     ))
     summary = tmp_path / 'summary.md'
     args = ['--repo', str(repo), '--mode', 'enforce', '--test-cmd', shlex.join([sys.executable, '-B', 'smoke.py'])]
-    assert main([*args, '--summary-file', str(summary), '--json']) == 0
+    expected_rc = 3 if verdict == 'ABSTAIN' else 0  # enforce: ABSTAIN exits 3 by default
+    assert main([*args, '--summary-file', str(summary), '--json']) == expected_rc
     data = json.loads(capsys.readouterr().out)
     assert data['verdict'] == verdict
     assert type(data['idempotent']) is bool
@@ -594,7 +595,7 @@ def test_review_custom_probe_status_and_snapshot_isolation(tmp_path, capsys, thr
     expected = 'CONCURRENCY_RUNNER_UNSUPPORTED' if threaded else 'NO_CONCURRENCY_TRIGGER'
     assert data['concurrency_execution']['reason'] == expected
     assert data['survived_mutants'] > 0 and data['killed_mutants'] > 0
-    assert main(args) == 0
+    assert main(args) == expected_rc
     stdout = capsys.readouterr().out
     assert 'SKIPPED (CUSTOM_TEST_COMMAND)' in stdout and f'SKIPPED ({expected})' in stdout
     markdown = summary.read_text(encoding='utf-8')
@@ -626,7 +627,7 @@ def test_review_mutant_launch_failure_is_not_scored_as_kill(tmp_path, capsys, mo
         return real_run(command, **kwargs)
 
     monkeypatch.setattr(subprocess, 'run', run)
-    assert main(['--repo', str(repo), '--test-cmd', shlex.join(argv), '--json', '--mode', 'enforce']) == 0
+    assert main(['--repo', str(repo), '--test-cmd', shlex.join(argv), '--json', '--mode', 'enforce']) == 3
     data = json.loads(capsys.readouterr().out)
     assert errors > 0 and data['verdict'] == 'ABSTAIN'
     assert data['mutation_execution']['unavailable'] == errors
@@ -746,7 +747,7 @@ def test_post_fix_budget_completion_routes_to_cli_as_unscored(tmp_path, monkeypa
     monkeypatch.setattr(runner, 'run_test_command', execute)
     monkeypatch.setattr(gate_cli, 'evaluate_nocheat_gate', bounded_gate)
     cmd = shlex.join([sys.executable, '-B', '-c', 'pass'])
-    assert main(['--repo', str(tmp_path), '--test-cmd', cmd, '--mode', 'enforce', '--json']) == 0
+    assert main(['--repo', str(tmp_path), '--test-cmd', cmd, '--mode', 'enforce', '--json']) == 3
     report = json.loads(capsys.readouterr().out)
     assert report['verdict'] == 'ABSTAIN' and report['run_mutants'] == 0
     assert report['mutation_execution']['budget_unscored'] == report['total_mutants'] > 0
@@ -850,7 +851,7 @@ def test_post_fix_root_src_collision_reports_reason(tmp_path, capsys, test_only)
                            'import billing\ndef test_value():\n    assert billing.charge() in (2, 3)\n')
     else:
         _budget_scope_edit(tmp_path, 'src/billing.py', 'def charge():\n    return 4\n')
-    assert main(['--repo', str(tmp_path), '--mode', 'enforce', '--json']) == 0
+    assert main(['--repo', str(tmp_path), '--mode', 'enforce', '--json']) == 3
     payload = json.loads(capsys.readouterr().out)
     assert payload['verdict'] == 'ABSTAIN' and payload['run_mutants'] == 0
     assert any(r.startswith('AMBIGUOUS_MODULE') and 'src/billing.py' in r for r in payload['reasons'])
@@ -866,7 +867,7 @@ def test_post_fix_skipped_probes_distinguish_no_change_no_targets_and_failed_bas
         assert payload[name] == {'status': 'SKIPPED', 'reason': 'NO_EXECUTABLE_SOURCE_CHANGES'}
 
     _budget_scope_edit(tmp_path, 'billing.py', 'def charge():\n    return 3\n')
-    assert main(args) == 0
+    assert main(args) == 3
     payload = json.loads(capsys.readouterr().out)
     assert payload['verdict'] == 'ABSTAIN' and payload['baseline_execution'] is None
     assert payload['idempotence_execution']['reason'] == 'NO_TEST_TARGETS_SELECTED'
@@ -898,7 +899,7 @@ def test_boundary3_inherited_qa_test_is_collected_and_reported_as_unresolved(tmp
     scope = extract_diff_scope(tmp_path, 'main', 'HEAD')
     assert not any(item.rel_path == path for item in scope.prod_files)
     assert any(reason.startswith('PYTEST_COLLECTION_AMBIGUOUS') and path in reason for reason in scope.issues)
-    assert main(['--repo', str(tmp_path), '--mode', 'enforce', '--json']) == 0
+    assert main(['--repo', str(tmp_path), '--mode', 'enforce', '--json']) == 3
     report = json.loads(capsys.readouterr().out)
     assert report['verdict'] == 'ABSTAIN' and report['total_mutants'] == 0
     assert report['baseline_execution'] is None
@@ -967,7 +968,7 @@ def test_boundary3_default_and_explicit_pytest_bind_same_changed_source(tmp_path
         payload = json.loads(capsys.readouterr().out)
         assert payload['runner_mode'] == mode
         if collision:
-            assert rc == 0 and payload['verdict'] == 'ABSTAIN'
+            assert rc == 3 and payload['verdict'] == 'ABSTAIN'
             assert payload['reasons'] == ['AMBIGUOUS_MODULE: billing (billing.py, src/billing.py)']
             assert payload['baseline_execution'] is None and payload['run_mutants'] == 0
         else:
@@ -984,7 +985,7 @@ def test_boundary3_source_diagnostic_does_not_require_identifying_command_as_pyt
     command = shlex.join([sys.executable, '-B', '-c', 'raise SystemExit(17)'])
     rc = main(['--repo', str(tmp_path), '--mode', 'enforce', '--json', '--test-cmd', command])
     payload = json.loads(capsys.readouterr().out)
-    assert rc == 0 and payload['verdict'] == 'ABSTAIN'
+    assert rc == 3 and payload['verdict'] == 'ABSTAIN'
     assert payload['runner_mode'] == 'custom' and payload['baseline_execution'] is None
     assert payload['reasons'] == ['AMBIGUOUS_MODULE: billing (billing.py, src/billing.py)']
 
@@ -1024,7 +1025,7 @@ def test_git_paths_inherited_test_cli_keeps_diagnostic(tmp_path, filename):
     assert '::TestInvoice::test_billing' in collected.stdout and '1 test collected' in collected.stdout
     (git_path,) = _git_changed_raw_paths(tmp_path)
     rc, payload = _git_paths_cli(tmp_path)
-    assert rc == 0 and payload['verdict'] == 'ABSTAIN', (rc, payload['verdict'], payload['reasons'])
+    assert rc == 3 and payload['verdict'] == 'ABSTAIN', (rc, payload['verdict'], payload['reasons'])
     assert payload['reasons'] == [f'PYTEST_COLLECTION_AMBIGUOUS: cannot establish test role for {git_path}']
     assert payload['baseline_execution'] is None and payload['run_mutants'] == 0
 
@@ -1101,7 +1102,7 @@ def test_git_paths_cannot_decode_committed_source(tmp_path):
     _git(tmp_path, 'add', 'billing.py')
     _git(tmp_path, 'commit', '-m', 'candidate: source bytes outside UTF-8')
     rc, result = _git_paths_cli(tmp_path)
-    assert rc == 0 and result['verdict'] == 'ABSTAIN'
+    assert rc == 3 and result['verdict'] == 'ABSTAIN'
     assert any(reason.startswith('GIT_SOURCE_ENCODING_UNSUPPORTED') for reason in result['reasons'])
 
 
@@ -1113,7 +1114,7 @@ def test_git_paths_cannot_decode_committed_name(tmp_path):
                    input=b'100644 ' + blob + b'\tbad-\xff.py\0', check=True)
     _git(tmp_path, 'commit', '-m', 'candidate: filename bytes outside UTF-8')
     rc, result = _git_paths_cli(tmp_path)
-    assert rc == 0 and result['verdict'] == 'ABSTAIN' and result['baseline_execution'] is None
+    assert rc == 3 and result['verdict'] == 'ABSTAIN' and result['baseline_execution'] is None
     assert any(reason.startswith('GIT_PATH_ENCODING_UNSUPPORTED') for reason in result['reasons'])
 
 
@@ -1189,7 +1190,7 @@ def test_git_paths_invalid_metadata_returns_normal_json(tmp_path, capsys, monkey
         return real_run(repo, args)
 
     monkeypatch.setattr(diff_scope, '_run_git', malformed)
-    assert main(['--repo', str(tmp_path), '--mode', 'enforce', '--json']) == 0
+    assert main(['--repo', str(tmp_path), '--mode', 'enforce', '--json']) == 3
     payload = json.loads(capsys.readouterr().out)
     assert payload['verdict'] == 'ABSTAIN' and payload['baseline_execution'] is None
     assert payload['reasons'] == ['GIT_DIFF_METADATA_INVALID: missing path in record 1']
@@ -1304,7 +1305,7 @@ def test_rename_roles_uncertain_old_role_requests_review(tmp_path):
     })
     _rename_roles_move(tmp_path, old, new)
     rc, report = _git_paths_cli(tmp_path)
-    assert (rc, report['verdict']) == (0, 'ABSTAIN')
+    assert (rc, report['verdict']) == (3, 'ABSTAIN')
     assert report['reasons'] == [f'PYTEST_COLLECTION_AMBIGUOUS: cannot establish test role for {old}']
     assert report['baseline_execution'] is None
 
@@ -1373,7 +1374,7 @@ def test_default_collection_unresolved_inherited_role_abstains(tmp_path):
     ))
     _rename_roles_move(tmp_path, old, new)
     rc, report = _git_paths_cli(tmp_path)
-    assert (rc, report['verdict']) == (0, 'ABSTAIN')
+    assert (rc, report['verdict']) == (3, 'ABSTAIN')
     assert report['reasons'] == [f'PYTEST_COLLECTION_AMBIGUOUS: cannot establish test role for {old}']
     assert report['baseline_execution'] is None
 
