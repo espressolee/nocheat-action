@@ -99,37 +99,41 @@ def temporary_checkout(repo_dir: Path, rev: str) -> Iterator[Path]:
         )
         yield tmp_root
     finally:
+        _RUN_MOUNTS.pop(os.path.realpath(tmp_root), None)
         shutil.rmtree(tmp_root, ignore_errors=True)
 
 
 @contextmanager
 def temporary_snapshot(template: Path) -> Iterator[Path]:
-    """Provide a fresh isolated copy of an unexecuted Git snapshot (CoW clone when supported)."""
+    """Provide a fresh isolated copy of an unexecuted Git snapshot (CoW clone when supported).
+
+    `node_modules` copies that `mount_node_modules` made for this template are NOT copied again: the
+    snapshot gets a symlink to the run's single copy, so the snapshots of one run share it.
+    """
     with tempfile.TemporaryDirectory(prefix='nocheat_run_') as temp:
         root = Path(temp) / 'checkout'
-        cloned = False
-        try:
-            if sys.platform == "darwin":
-                proc = subprocess.run(
-                    ["cp", "-cPR", str(template), str(root)],
-                    capture_output=True,
-                    check=False,
-                )
-                cloned = proc.returncode == 0 and root.is_dir()
-            elif sys.platform.startswith("linux"):
-                proc = subprocess.run(
-                    ["cp", "-a", "--reflink=auto", str(template), str(root)],
-                    capture_output=True,
-                    check=False,
-                )
-                cloned = proc.returncode == 0 and root.is_dir()
-        except OSError:
-            cloned = False
-        if not cloned:
-            if root.exists():
-                shutil.rmtree(root, ignore_errors=True)
-            shutil.copytree(template, root, symlinks=True)
+        mounts = _RUN_MOUNTS.get(os.path.realpath(template), [])
+        if not mounts:
+            _copy_tree(template, root)
+        else:
+            _clone_excluding(template, root, set(mounts), "")
+            for rel in mounts:
+                os.symlink(os.path.join(os.path.realpath(template), rel), root / rel)
         yield root
+
+
+def _clone_excluding(src: Path, dst: Path, skip: set[str], prefix: str) -> None:
+    """Copy `src` to `dst` except the relative directories in `skip` (walked only along the paths that lead to them)."""
+    dst.mkdir()
+    for entry in os.scandir(src):
+        rel = f"{prefix}{entry.name}"
+        if rel in skip:
+            continue
+        if entry.is_dir(follow_symlinks=False) and any(s.startswith(rel + "/") for s in skip):
+            _clone_excluding(Path(entry.path), dst / entry.name, skip, rel + "/")
+        else:
+            _copy_tree(Path(entry.path), dst / entry.name)
+    shutil.copystat(src, dst, follow_symlinks=False)
 
 
 def _find_pytest_targets(
@@ -248,41 +252,110 @@ def _find_ts_js_targets(
     return sorted(dict.fromkeys(targets))
 
 
-def mount_node_modules(src: Path, dst: Path) -> bool:
-    """Give a run its own copy of a host `node_modules` (copy-on-write clone where supported).
+class WorkspaceMountError(RuntimeError):
+    """A `node_modules` mount was refused: a link leaves the copy, or the PR committed a `node_modules` link."""
 
-    The mount used to be a symlink, so anything a test runner wrote under it (caches, `.vite`)
-    landed in the host directory and was visible to every later run. A write through an ordinary
-    file or directory of the copy now stays inside the run. Known limits (tests/test_semr2_*):
-    an absolute symlink inside `node_modules`, or a `node_modules` symlink the PR itself commits,
-    still points at the host, and the test process runs as the same user so it can write to the
-    host path directly. This prevents accidental cross-run contamination, not a malicious test.
-    Cost: a full copy where the file system cannot clone (see CHANGELOG). Returns False, leaving nothing at `dst`, when the copy fails: the test runner is then
-    simply unavailable and the gate abstains instead of running against a shared directory.
-    """
+
+NODE_MODULES_COPIES = 0  # actual node_modules copies made by this process (tests count them)
+_RUN_MOUNTS: dict[str, list[str]] = {}  # resolved run root -> relative node_modules copies made for it
+
+
+def _first_link_outside(copy_root: Path, run_root: Path) -> tuple[str, str] | None:
+    """First symlink under `copy_root` whose target is not inside `run_root` once the copy sits there."""
+    run = os.path.realpath(run_root)
+    for dirpath, dirnames, filenames in os.walk(copy_root):
+        for name in (*dirnames, *filenames):
+            p = os.path.join(dirpath, name)
+            if not os.path.islink(p):
+                continue
+            target = os.readlink(p)
+            resolved = os.path.normpath(target if os.path.isabs(target)
+                                        else os.path.join(os.path.realpath(dirpath), target))
+            if resolved != run and not resolved.startswith(run + os.sep):
+                return os.path.relpath(p, copy_root), target
+    return None
+
+
+def _copy_tree(src: Path, dst: Path) -> None:
+    """Clone a file or directory tree (copy-on-write where the file system supports it); symlinks stay links."""
+    cloned = False
     try:
-        src = Path(src).resolve()
-        cloned = False
         if sys.platform == "darwin":
             cloned = subprocess.run(["cp", "-cPR", str(src), str(dst)], capture_output=True, check=False).returncode == 0
         elif sys.platform.startswith("linux"):
             cloned = subprocess.run(
                 ["cp", "-a", "--reflink=auto", str(src), str(dst)], capture_output=True, check=False
             ).returncode == 0
-        if not (cloned and dst.is_dir()):
-            if dst.exists() or dst.is_symlink():
-                shutil.rmtree(dst, ignore_errors=True)
-            shutil.copytree(src, dst, symlinks=True)
-        return dst.is_dir() and not dst.is_symlink()
+    except OSError:
+        cloned = False
+    if cloned and (dst.exists() or dst.is_symlink()):
+        return
+    if dst.is_dir() and not dst.is_symlink():
+        shutil.rmtree(dst, ignore_errors=True)
+    elif dst.exists() or dst.is_symlink():
+        dst.unlink()
+    if src.is_dir() and not src.is_symlink():
+        shutil.copytree(src, dst, symlinks=True)
+    else:
+        shutil.copy2(src, dst, follow_symlinks=False)
+
+
+def mount_node_modules(src: Path, dst: Path, root: Path | None = None) -> bool:
+    """Copy a host `node_modules` into the run ONCE; every snapshot of the run then shares that copy.
+
+    The mount used to be a symlink, so anything a test runner wrote under it (caches, `.vite`)
+    landed in the host directory. The copy (`cp -c` / `cp --reflink=auto` clone where the file
+    system supports it, a full copy otherwise) keeps ordinary writes away from the host and from
+    other runs. `temporary_snapshot` links each snapshot's `node_modules` to this one copy instead of
+    copying it again.
+
+    Limits: (1) the snapshots of one run share the copy, so a write by one mutant's tests is visible to
+    the next mutant's tests (the host and other runs are not affected); (2) the test process runs as the
+    same user and can still write to the host path directly, so this stops accidents, not a hostile
+    test; (3) a full copy costs time and disk where the file system cannot clone (see CHANGELOG).
+
+    A symlink inside the copy whose target is outside the run (absolute, or relative and climbing out)
+    raises `WorkspaceMountError` naming the link; nothing is left at `dst`. Any other copy failure
+    returns False with nothing left at `dst`, so the runner is unavailable and the gate abstains.
+    """
+    global NODE_MODULES_COPIES
+    run_root = Path(root) if root is not None else Path(dst).parent
+    try:
+        _copy_tree(Path(src).resolve(), dst)
+        NODE_MODULES_COPIES += 1
+        ok = dst.is_dir() and not dst.is_symlink()
     except Exception:
         shutil.rmtree(dst, ignore_errors=True)
         return False
+    if not ok:
+        shutil.rmtree(dst, ignore_errors=True)
+        return False
+    hit = _first_link_outside(dst, run_root)
+    if hit is not None:
+        shutil.rmtree(dst, ignore_errors=True)
+        rel = os.path.relpath(dst, run_root)
+        raise WorkspaceMountError(f"NODE_MODULES_LINK_OUTSIDE_COPY: {rel}/{hit[0]} -> {hit[1]}")
+    if root is not None:
+        _RUN_MOUNTS.setdefault(os.path.realpath(root), []).append(os.path.relpath(dst, root))
+    return True
+
+
+def _refuse_committed_node_modules_links(worktree: Path) -> None:
+    """A `node_modules` symlink committed by the PR would send test writes wherever it points."""
+    for dirpath, dirnames, filenames in os.walk(worktree):
+        if ".git" in dirnames:
+            dirnames.remove(".git")
+        for name in (*dirnames, *filenames):
+            p = os.path.join(dirpath, name)
+            if name == "node_modules" and os.path.islink(p):
+                rel = os.path.relpath(p, worktree)
+                raise WorkspaceMountError(f"NODE_MODULES_SYMLINK_COMMITTED: {rel} -> {os.readlink(p)}")
 
 
 def _ensure_vitest_node_modules(worktree: Path) -> None:
     nm = worktree / "node_modules"
     if not nm.exists() and not nm.is_symlink() and _SHARED_NODE_MODULES.exists():
-        mount_node_modules(_SHARED_NODE_MODULES, nm)
+        mount_node_modules(_SHARED_NODE_MODULES, nm, root=worktree)
 
 
 def prepare_ts_js_workspace(
@@ -297,6 +370,7 @@ def prepare_ts_js_workspace(
     keeping source files strictly isolated inside `worktree`.
     """
     resolved_host = Path(host_repo_dir).resolve()
+    _refuse_committed_node_modules_links(worktree)
     wt_nm = worktree / "node_modules"
     if not wt_nm.exists() and not wt_nm.is_symlink():
         # Check host repo root first, then up to 2 ancestor workspace roots (monorepo hoisting)
@@ -304,7 +378,7 @@ def prepare_ts_js_workspace(
         for anc in list(resolved_host.parents)[:2]:
             candidates.append(anc / "node_modules")
         for cand in candidates:
-            if cand.is_dir() and mount_node_modules(cand, wt_nm):
+            if cand.is_dir() and mount_node_modules(cand, wt_nm, root=worktree):
                 break
 
     # Also symlink package-local `node_modules` for monorepo subpackages (e.g. pnpm workspaces)
@@ -319,7 +393,7 @@ def prepare_ts_js_workspace(
             wt_sub_dir = worktree / parent
             wt_sub_nm = wt_sub_dir / "node_modules"
             if host_sub_nm.is_dir() and wt_sub_dir.is_dir() and not wt_sub_nm.exists() and not wt_sub_nm.is_symlink():
-                mount_node_modules(host_sub_nm, wt_sub_nm)
+                mount_node_modules(host_sub_nm, wt_sub_nm, root=worktree)
 
     # Scan depth-1 and depth-2 workspace subpackages (e.g. library/node_modules, packages/*/node_modules)
     for depth_pat in ("*/node_modules", "*/*/node_modules"):
@@ -330,7 +404,7 @@ def prepare_ts_js_workspace(
             wt_sub_dir = worktree / rel_parent
             wt_sub_nm = wt_sub_dir / "node_modules"
             if wt_sub_dir.is_dir() and not wt_sub_nm.exists() and not wt_sub_nm.is_symlink():
-                mount_node_modules(host_sub_nm, wt_sub_nm)
+                mount_node_modules(host_sub_nm, wt_sub_nm, root=worktree)
 
 
 def discover_python_plan(

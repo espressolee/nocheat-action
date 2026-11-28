@@ -166,8 +166,10 @@ def test_testdata_exclusion_is_documented_as_top_level_only():
 
 # ---- 5. node_modules leak paths: recorded, not fixed (owner decision pending) -------------------------
 
-@pytest.mark.xfail(strict=True, reason="known leak: an absolute symlink inside the host node_modules still points at the host after the copy")
 def test_absolute_symlink_inside_node_modules_does_not_reach_the_host(tmp_path):
+    """Was a strict xfail (known leak); now the workspace is refused (owner decision, round 3)."""
+    from nocheat_gate.runner import WorkspaceMountError
+
     outside = tmp_path / "hostdir"
     outside.mkdir()
     host = tmp_path / "ws" / "host"
@@ -176,16 +178,16 @@ def test_absolute_symlink_inside_node_modules_does_not_reach_the_host(tmp_path):
     os.symlink(outside, nm / "abs-link")
     wt = tmp_path / "run"
     wt.mkdir()
-    prepare_ts_js_workspace(host, wt)
-    try:
-        (wt / "node_modules" / "abs-link" / "marker").write_text("x", encoding="utf-8")
-    except OSError:
-        pass
+    with pytest.raises(WorkspaceMountError, match="abs-link"):
+        prepare_ts_js_workspace(host, wt)
+    assert not (wt / "node_modules").exists()
     assert not (outside / "marker").exists()
 
 
-@pytest.mark.xfail(strict=True, reason="known leak: a PR that commits node_modules as an absolute symlink skips the mount and writes reach the host")
 def test_pr_committed_node_modules_symlink_does_not_reach_the_host(tmp_path):
+    """Was a strict xfail (known leak); now the workspace is refused (owner decision, round 3)."""
+    from nocheat_gate.runner import WorkspaceMountError
+
     outside = tmp_path / "hostdir"
     outside.mkdir()
     host = tmp_path / "ws" / "host"
@@ -193,10 +195,6 @@ def test_pr_committed_node_modules_symlink_does_not_reach_the_host(tmp_path):
     wt = tmp_path / "run"
     wt.mkdir()
     os.symlink(outside, wt / "node_modules")  # what a committed symlink looks like in the checkout
-    prepare_ts_js_workspace(host, wt)
-    with temporary_snapshot(wt) as snap:
-        try:
-            (snap / "node_modules" / "marker").write_text("x", encoding="utf-8")
-        except OSError:
-            pass
+    with pytest.raises(WorkspaceMountError, match="node_modules"):
+        prepare_ts_js_workspace(host, wt)
     assert not (outside / "marker").exists()

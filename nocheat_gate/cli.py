@@ -386,12 +386,15 @@ def _ephemeral_local_snapshot_repo(
             ["git", "-C", str(tmp_repo), "commit", "-q", "--allow-empty", "--no-verify", "-m", "nocheat: ephemeral local snapshot"],
             check=True, capture_output=True, text=True, env=env,
         )
-        # Preserve host node_modules visibility for TS/JS packs without tracking it in Git
+        # Preserve host node_modules visibility for TS/JS packs without tracking it in Git. This link is only
+        # the SOURCE the gate copies from (once per run, see runner.mount_node_modules); tests never run in
+        # this directory, they run in the gate's own checkout and snapshots.
         host_nm = resolved / "node_modules"
         if host_nm.is_dir() and not (tmp_repo / "node_modules").exists():
-            from .runner import mount_node_modules
-
-            mount_node_modules(host_nm, tmp_repo / "node_modules")
+            try:
+                os.symlink(host_nm, tmp_repo / "node_modules")
+            except OSError:
+                pass
         yield tmp_repo, base_oid, "HEAD"
 
 

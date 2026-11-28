@@ -25,6 +25,7 @@ from .runner import (
     _build_env,
     check_docstring_contracts,
     check_in_process_idempotence,
+    WorkspaceMountError,
     prepare_ts_js_workspace,
     run_mutant_battery,
     run_test_command,
@@ -792,6 +793,16 @@ def _evaluate_pr_pair_impl(
         for ores in oracle_results:
             try:
                 a3, a4 = _run_single_language(worktree, ores, lang_mutant_alloc.get(ores.language, []))
+            except WorkspaceMountError as exc:
+                # The workspace could not be prepared safely (link leaving the node_modules copy, or a
+                # committed node_modules link): this language abstains, naming the link.
+                skipped = ProbeExecution('SKIPPED', str(exc).split(':', 1)[0])
+                refused = dict(verdict='ABSTAIN', reasons=(str(exc),), total_mutants=0, run_mutants=0,
+                               killed_mutants=0, survived_mutants=0, kill_rate=0.0, idempotent=True,
+                               literal_guards=(), tier0_findings=(), runner_mode='unavailable', targets=(),
+                               elapsed_s=time.monotonic() - t0,
+                               idempotence_execution=skipped, concurrency_execution=skipped)
+                a3, a4 = GateResult(arm='MutationOnly', **refused), GateResult(arm='NoCheatGate', **refused)
             except Exception as exc:
                 if ores.origin == "builtin":
                     raise

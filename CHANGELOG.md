@@ -45,17 +45,23 @@
 
 - **Host `node_modules` is mounted as an isolated copy, not a shared writable symlink** (owner
   decision 4, 2026-11-28). A test runner's writes under `node_modules` (for example `.vite` caches)
-  used to land in the host directory and carry over to later runs. They now stay inside the run
-  (`cp -c` clone on macOS, `cp --reflink=auto` on Linux, full copy where cloning is unavailable). If
-  the copy fails, no mount is made and the runner is reported unavailable (`ABSTAIN`).
-  **Cost:** the copy is repeated for every baseline, probe and mutant snapshot. Measured once on one
-  Mac (details in the report): a synthetic `node_modules` of 40,000 files took about 5 s to mount and
-  7 s per snapshot, so 24 mutants would exceed the default 120 s budget (an estimate, not an end to
-  end run); 5,000 files took 0.7 s and 1 s. Linux is unmeasured. A run that runs out of budget
-  scores fewer mutants and can therefore end `ABSTAIN` instead of `PASS` or `BLOCK`.
-  **Limits:** an absolute symlink inside `node_modules`, and a `node_modules` symlink committed by
-  the PR itself, still lead to the host directory (strict-xfail tests record both); the test process
-  runs as the same user and can write to the host path directly.
+  used to land in the host directory and carry over to later runs. The directory is now **copied once
+  per gate run** (`cp -c` clone on macOS, `cp --reflink=auto` on Linux, full copy where cloning is
+  unavailable; once more for each ancestor or package-local `node_modules`), and the baseline, probe
+  and mutant snapshots of that run all use that one copy through a symlink. If the copy fails, no
+  mount is made and the runner is reported unavailable (`ABSTAIN`).
+  **Links that leave the copy are refused:** a symlink inside `node_modules` whose target is outside
+  the run (absolute, or relative and climbing out) makes the workspace unusable and the verdict
+  `ABSTAIN` with `NODE_MODULES_LINK_OUTSIDE_COPY: <link> -> <target>`; a `node_modules` symlink committed
+  by the PR (at any depth) gives `NODE_MODULES_SYMLINK_COMMITTED: <path> -> <target>`.
+  **Limits:** because the snapshots of one run share the copy, a write by one mutant's tests is visible
+  to the next mutant's tests (the host and other runs are not affected); the test process runs as the
+  same user and can write to the host path directly. Making the shared copy read-only was not enabled:
+  tools that write under `node_modules` (for example a Vite cache directory) would fail, which is
+  unverified here because no Node tooling was run.
+  **Cost** (one Mac, synthetic files, the numbers are in the report): 40,000 files took about 9 s to
+  copy once (5,000 files: 1 s) and a snapshot then costs a symlink instead of a copy, so a 26-snapshot run
+  (baseline, probe, 24 mutants) pays one copy instead of 27. Linux is unmeasured.
 - **Changed source files that no oracle matches now ABSTAIN** (`NO_ORACLE_MATCHED_CHANGED_SOURCE`),
   for example `Billing.PY`: the diff scope counts the extension case-insensitively but the Python
   oracle matches case-sensitively, so such a change used to be skipped silently and could `PASS`.
