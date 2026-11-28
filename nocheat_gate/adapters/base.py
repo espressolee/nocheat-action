@@ -11,6 +11,7 @@ from dataclasses import dataclass, replace
 from importlib import metadata
 from pathlib import Path
 import re
+import sys
 import unicodedata
 from typing import Iterable
 from typing import Any, Protocol, runtime_checkable
@@ -216,16 +217,36 @@ class OracleRegistry:
         """`dist==version:entry-point` for every external oracle that was registered."""
         return tuple(self._loaded_plugins)
 
-    def load_entry_points(self, group: str = "nocheat.oracles", *, allow: Iterable[str] = ()) -> int:
+    def load_entry_points(
+        self, group: str = "nocheat.oracles", *, allow: Iterable[str] = (), untrusted_roots: Iterable[Path] = ()
+    ) -> int:
         """Load external LanguageOracle plugins from the explicitly allowed distributions only.
 
         An installed distribution that is not in `allow` is ignored. A plugin can add a language
         but never replace one that is already registered; every refusal or failure is recorded in
-        `problems` instead of being skipped silently.
+        `problems` instead of being skipped silently. Anything under `untrusted_roots` (the PR's checkout) is
+        not a place plugins are installed: those entries are dropped from `sys.path` while plugins are
+        discovered and loaded, so a `.dist-info` or module committed by the PR is never used (entries inside a
+        `site-packages` / `dist-packages` directory stay trusted, even inside a virtualenv in the checkout).
         """
         wanted = {_norm_dist(name) for name in allow if name and name.strip()}
         if not wanted:
             return 0
+        roots = [Path(r).resolve() for r in untrusted_roots]
+        saved_path = list(sys.path)
+        if roots:
+            def untrusted(entry: str) -> bool:
+                p = Path(entry or ".").resolve()
+                if p.name in {"site-packages", "dist-packages"}:
+                    return False
+                return any(p == r or r in p.parents for r in roots)
+            sys.path[:] = [e for e in sys.path if not untrusted(e)]
+        try:
+            return self._load_entry_points_from_path(group, wanted)
+        finally:
+            sys.path[:] = saved_path
+
+    def _load_entry_points_from_path(self, group: str, wanted: set[str]) -> int:
         try:
             eps = list(metadata.entry_points(group=group))
         except Exception as exc:

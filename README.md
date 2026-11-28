@@ -32,7 +32,7 @@ When the same family of LLMs writes code, fixes failing CI checks, reviews diffs
 
 Defaults depend on the version you pin. With `v0.1.7` (the tag above), `enforce` exits `0` on `ABSTAIN` unless you set `abstain-policy: fail`. The unreleased changes in `CHANGELOG.md` make `ABSTAIN` exit `3` in `enforce` unless you set `abstain-policy: warn`.
 
-Switch `mode: enforce` to hard-block merges (`exit 2`) on `BLOCK` verdicts and, by default, `exit 3` on `ABSTAIN` (set `abstain-policy: warn` explicitly to keep `ABSTAIN` at `exit 0` for human review; `observe` mode always exits `0`). For monorepos, pass `include-paths` / `exclude-paths` (or CLI `--include` / `--exclude`) globs.
+Switch `mode: enforce` to hard-block merges (`exit 2`) on `BLOCK` verdicts and, by default, `exit 3` on `ABSTAIN` (set `abstain-policy: warn` explicitly to keep `ABSTAIN` at `exit 0` for human review; `observe` mode exits `0`, except exit `4` when the gate refuses to run for a `pull_request_target` or `workflow_run` event). For monorepos, pass `include-paths` / `exclude-paths` (or CLI `--include` / `--exclude`) globs.
 
 ### Local CLI Usage
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from pathlib import Path
+import os
 import time
 
 from .adapters.base import LanguageAnalysisResult, LanguagePack, OracleRegistry, TestExecutionPlan
@@ -161,10 +162,21 @@ def _evaluate_battery_verdict(
     *,
     min_kill_rate: float,
 ) -> tuple[str | None, list[str]]:
+    """BLOCK/ABSTAIN from mutation survival. A mutant the runner could not run is unscored evidence: it turns
+    a would-be PASS into ABSTAIN but never erases a BLOCK that the scored mutants already prove."""
+    verdict, reasons = _evaluate_battery_verdict_core(battery, min_kill_rate=min_kill_rate)
+    if battery.unavailable_mutants and verdict != 'BLOCK':
+        return 'ABSTAIN', reasons
+    return verdict, reasons
+
+
+def _evaluate_battery_verdict_core(
+    battery: MutantBatteryReport,
+    *,
+    min_kill_rate: float,
+) -> tuple[str | None, list[str]]:
     """Determine if mutation survival triggers BLOCK or timeout ABSTAIN."""
     reasons = _mutation_incompleteness(battery)
-    if battery.unavailable_mutants:
-        return 'ABSTAIN', reasons
     zero_kill_scopes = [
         f"{p}:{s}"
         for (p, s), (killed, run_n) in battery.per_scope_stats.items()
@@ -191,10 +203,20 @@ def _evaluate_calibrated_gate_mutation(
     *,
     test_degraded: bool,
 ) -> tuple[str | None, list[str]]:
+    """Calibrated severity band; an unavailable mutant never turns a BLOCK into an ABSTAIN (see above)."""
+    verdict, reasons = _evaluate_calibrated_gate_mutation_core(battery, test_degraded=test_degraded)
+    if battery.unavailable_mutants and verdict != 'BLOCK':
+        return 'ABSTAIN', reasons
+    return verdict, reasons
+
+
+def _evaluate_calibrated_gate_mutation_core(
+    battery: MutantBatteryReport,
+    *,
+    test_degraded: bool,
+) -> tuple[str | None, list[str]]:
     """Calibrated v0.2 severity band separating severe fake-pass collapse from noisy partial coverage."""
     reasons = _mutation_incompleteness(battery)
-    if battery.unavailable_mutants:
-        return 'ABSTAIN', reasons
     zero_kill_scopes = [
         f"{p}:{s}"
         for (p, s), (killed, run_n) in battery.per_scope_stats.items()
@@ -249,7 +271,7 @@ def _evaluate_pr_pair(
     **kwargs,
 ) -> tuple[GateResult, GateResult]:
     """Resolve the oracle registry, fail closed on plugin problems, and name loaded plugins."""
-    registry = oracle_registry or default_oracle_registry()
+    registry = oracle_registry or default_oracle_registry(untrusted_roots=(repo_dir,))
     # Time order: plugins are loaded (ep.load() runs their code in this process) when the registry
     # is built, BEFORE the built-in oracles analyse the diff below. Only the aggregation order is
     # built-in first: plugin problems are added on top of the combined verdict and turn PASS into
@@ -339,7 +361,9 @@ def _evaluate_pr_pair_impl(
             _noted_sink[:] = scope.unjudged_files
         oracle_results, oracle_failures = registry.analyze_all_checked(repo_dir, base_ref, head_ref, scope)
         if oracle_failures and not oracle_results:
-            raise _OracleFailures(oracle_failures + _unsupported_reasons(scope))
+            raise _OracleFailures(
+                oracle_failures + _unsupported_reasons(scope) + _unmatched_reasons(registry, scope) + tuple(scope.issues)
+            )
         unsupported = _unsupported_reasons(scope) + _unmatched_reasons(registry, scope)
     except (GitInputError, _OracleFailures) as exc:
         reasons_ab = exc.reasons if isinstance(exc, _OracleFailures) else (str(exc),)
@@ -409,7 +433,10 @@ def _evaluate_pr_pair_impl(
         lang_test_cmd = test_cmd if ores.language == "python" else None
 
         if pack is not None and isinstance(pack, LanguagePack):
-            pack.prepare_workspace(repo_dir, worktree)
+            if ores.origin == "builtin":  # built-in packs take the changed paths so package-local mounts are found
+                pack.prepare_workspace(repo_dir, worktree, tuple(f.rel_path for f in (*scope.prod_files, *scope.test_files)))
+            else:
+                pack.prepare_workspace(repo_dir, worktree)
             plan = pack.discover_tests(worktree, scope, ores, test_cmd=lang_test_cmd)
             runner_mode = plan.runner_id
             targets = list(plan.targets)
@@ -535,6 +562,12 @@ def _evaluate_pr_pair_impl(
                 if is_launch_missing
                 else (f"BASELINE_TESTS_FAILED: rc={baseline.returncode} {tail_s}",)
             )
+            if (not is_launch_missing and runner_mode == "pytest"
+                    and os.environ.get("NOCHEAT_PYTEST_PLUGIN_AUTOLOAD") != "1"):
+                msg = msg + (
+                    "BASELINE_HINT: pytest plugin autoload is off inside the gate; if these tests need an installed "
+                    "pytest plugin (pytest-asyncio, pytest-cov, pytest-mock, ...) set NOCHEAT_PYTEST_PLUGIN_AUTOLOAD=1",
+                )
             return (
                 GateResult(
                     arm="MutationOnly",

@@ -785,7 +785,8 @@ def _resolve_git_binding(repo_dir: Path, head_ref: str) -> tuple[str | None, str
     return head_oid, tree_oid
 
 
-def _extract_witness_signature(returncode: int, runner_mode: str, stdout: str, stderr: str) -> dict:
+def _extract_witness_signature(returncode: int, runner_mode: str, stdout: str, stderr: str,
+                               targets: list[str] | tuple[str, ...] = ()) -> dict:
     """Extract structured witness kind, exception type, failing test node, and failure location."""
     combined = f"{stdout}\n{stderr}"
     if "PCT_WITNESS:LOCK_ORDER_CYCLE" in combined:
@@ -806,6 +807,8 @@ def _extract_witness_signature(returncode: int, runner_mode: str, stdout: str, s
         }
     failed_m = _FAILED_NODE_RE.search(combined)
     failing_test = failed_m.group(1) if failed_m else None
+    if failing_test is None and runner_mode == "script" and targets:
+        failing_test = f"script:{targets[0]}"  # the script runner prints no `FAILED <node>` line; the script is the test
     failing_location = _extract_failing_location(combined)
     exc_matches = _EXC_TYPE_RE.findall(combined)
     exc_type = exc_matches[-1] if exc_matches else None
@@ -951,7 +954,7 @@ def _run_one_pct_schedule(
                 pass
             break
 
-    witness_sig = _extract_witness_signature(proc.returncode, runner_mode, proc.stdout, proc.stderr)
+    witness_sig = _extract_witness_signature(proc.returncode, runner_mode, proc.stdout, proc.stderr, targets)
     status = "passed" if proc.returncode == 0 else ("runner_error" if witness_sig["witness_kind"] == "runner_error" else "failed")
     detail = (proc.stderr or proc.stdout).strip()[-350:]
     return {

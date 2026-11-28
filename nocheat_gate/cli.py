@@ -34,6 +34,17 @@ _NON_MUTABLE_PASS_REASONS = frozenset(
 )
 
 _ABSTAIN_ACTIONS = {
+    'GATE_CONTRACT_FILE_CHANGED': 'Land the .nocheat-contracts.json change on the base branch first; the gate reads contracts from base only.',
+    'NODE_MODULES_LINK_OUTSIDE_COPY': 'A symlink inside node_modules points outside the run; replace it with a real copy or a relative link inside the checkout.',
+    'NODE_MODULES_SYMLINK_COMMITTED': 'The PR commits a node_modules symlink; remove it from the repository (node_modules should not be tracked).',
+    'ORACLE_PLUGIN_NOT_FOUND': 'NOCHEAT_ORACLE_PLUGINS names a distribution that is not installed in the gate environment.',
+    'ORACLE_PLUGIN_LOAD_FAILED': 'An allowed plugin could not be imported or created; fix or remove it from NOCHEAT_ORACLE_PLUGINS.',
+    'ORACLE_PLUGIN_INVALID': 'An allowed plugin did not return a language oracle; fix or remove it from NOCHEAT_ORACLE_PLUGINS.',
+    'ORACLE_PLUGIN_REPLACES_BUILTIN': 'A plugin tried to register a built-in language (python, ts_js); plugins may only add new languages.',
+    'ORACLE_PLUGIN_TAMPERED_BUILTIN': 'A plugin changed a built-in oracle class while loading; do not allow that plugin.',
+    'ORACLE_ANALYSIS_FAILED': 'An oracle failed while matching or analysing the diff; its files are not checked.',
+    'ORACLE_RESULT_LANGUAGE_MISMATCH': 'An oracle returned a result for a language it does not own; the result was dropped.',
+    'ORACLE_RUN_FAILED': 'A plugin language pack failed while preparing, discovering or running tests; that language is not judged.',
     'HARNESS_FILES_CHANGED': 'Land the test-harness change (conftest, pytest/tox/setup config, sitecustomize) in its own reviewed PR first, then re-run on the logic change.',
     'UNRECOGNIZED_CHANGED_FILES': 'Review the listed files; if they are documentation or data, add them to non_source_paths in .nocheat-config.json on the base branch.',
     'NONSOURCE_CONFIG_CHANGE_REQUIRES_REVIEW': 'Review the non-source list change and land it on the base branch first; the PR\'s own edit is not applied.',
@@ -472,7 +483,8 @@ def main(argv: list[str] | None = None, *, native_pythons: dict | None = None) -
         "--mode",
         choices=["observe", "enforce"],
         default="observe",
-        help="Operation mode: 'observe' (report only, never fail CI) or 'enforce' (fail on BLOCK/BASELINE_FAIL)",
+        help="Operation mode: 'observe' (report only; exit 0, or 4 when the event is refused) or 'enforce' "
+             "(exit 2 on BLOCK, 1 on BASELINE_FAIL, 3 on ABSTAIN unless --abstain-policy warn)",
     )
     parser.add_argument(
         "--abstain-policy",

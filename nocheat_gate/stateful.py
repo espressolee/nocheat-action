@@ -640,7 +640,8 @@ def search_sequences(before: Path, after: Path, contract: dict, hints: set[int],
     # concurrency continue through the normal concrete model/replay path.
     if replay_sequence is None:
         from .contracts import _module_path
-        from .symbolic import InputSearch
+        if any('symbolic' in operation for operation in contract['operations']):
+            from .symbolic import InputSearch  # optional module, only needed by symbolic input guides
         for operation in contract['operations']:
             if 'symbolic' not in operation:
                 continue
@@ -685,8 +686,11 @@ def search_sequences(before: Path, after: Path, contract: dict, hints: set[int],
             return 'illegal sequence', {}, {}, None
         if time.monotonic() >= deadline:
             return 'budget exhausted', {}, {}, None
-        from .object_smt import without_certificates
-        baseline_sequence = without_certificates(sequence, heap_fields=False)
+        if contract.get('symbolic_execution') is not None:
+            from .object_smt import without_certificates  # optional module, only needed with symbolic_execution
+            baseline_sequence = without_certificates(sequence, heap_fields=False)
+        else:
+            baseline_sequence = sequence
         settle_tasks=bool(contract.get('symbolic_execution',{}).get('heap') and contract.get('symbolic_execution',{}).get('child_tasks') and not contract.get('symbolic_execution',{}).get('futures'))
         baseline = execute(before, target, contract['initial'], deadline,
                         source_roots=source_roots, sequence=baseline_sequence, actors=actors, execution=contract['_execution'],

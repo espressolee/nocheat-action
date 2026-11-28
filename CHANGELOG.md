@@ -8,9 +8,9 @@
   2026-11-28). Observed on the released v0.1.7: a weak-test PR is `BLOCK` (2 of 15 mutants killed, exit 2),
   but the same PR plus a new `tests/conftest.py` whose autouse fixture fails unless the source hash equals the
   PR head kills every mutant and gives `PASS` (exit 0). Changed, added, renamed or deleted `conftest.py`
-  (any depth), `pytest.ini`, `.pytest.ini`, `pytest.toml`, `tox.ini`, `setup.cfg`, `pyproject.toml`,
-  `sitecustomize.py`, `usercustomize.py`, `*.pth`, and `__init__.py` inside test-like directories (`tests`,
-  `test`, `testing`, `test_*`, `*_tests`) now give `HARNESS_FILES_CHANGED: <files>` (`ABSTAIN`; a `BLOCK`
+  (any depth), `pytest.ini`, `.pytest.ini`, `pytest.toml`, `tox.ini`, `setup.cfg`, the `[tool.pytest]` part of
+  `pyproject.toml`, `sitecustomize.py`, `usercustomize.py`, `*.pth`, and `__init__.py` inside test-like
+  directories (`tests`, `test`, `testing`, `test_*`, `*_tests`, or a base `testpaths` directory) now give `HARNESS_FILES_CHANGED: <files>` (`ABSTAIN`; a `BLOCK`
   stays `BLOCK`). `.nocheat-config.json` cannot exempt them. Chosen over running the PR with the base
   harness because that would judge a different test setup than the one the PR ships and would break PRs
   that legitimately need a new fixture; the price is that an honest conftest edit waits for review. Land
@@ -23,6 +23,32 @@
   repositories that need them set `NOCHEAT_PYTEST_PLUGIN_AUTOLOAD=1` or pass `-p` in a base-pinned test command.
   The CLI and the Action refuse to run for the `pull_request_target` and `workflow_run` events (exit `4`,
   reason printed): they run with secrets and a write token while the PR's code is checked out.
+- **Harness seal, second pass: more ways a PR can change how (or what) the tests run** (from two read-only
+  reviews, 2026-11-29). Now also `ABSTAIN` (`HARNESS_FILES_CHANGED`, a `BLOCK` stays `BLOCK`): a root
+  `test.py` (it switches the runner from pytest to a script runner); a file that shadows `pytest`,
+  `pluggy`, `_pytest` or any standard-library module through the checkout, `src/` or `lib/` (`pytest.py`,
+  `hashlib.py`, `_pytest/__init__.py`); `jest`/`vitest`/`vite`/`babel` config files, `.babelrc`, `.mocharc.*`
+  and `tsconfig*.json`; the `babel`, `imports`, `exports`, `type` and `main` keys of `package.json`; an
+  `__init__.py` in a directory listed in the base `testpaths`. Harness files are now looked for in **all**
+  changed paths, so `include-paths` / `exclude-paths` (CLI `--include`/`--exclude`) can no longer hide them.
+  A commit subject starting with `Revert` no longer switches the test-tampering rules off: the commit body
+  must name an ancestor commit (`This reverts commit <sha>.`) and the diff must be exactly that commit's
+  diff reversed. A nested `def _(): pass` inside a changed function no longer hides the outer function's
+  change from mutation (it used to leave zero mutants and `PASS`). One mutant the runner could not run no
+  longer turns a `BLOCK` into `ABSTAIN` (it still turns a `PASS` into `ABSTAIN`). Files under
+  `.github/workflows/` other than `.yml`/`.yaml` (a `.sh`, a binary) are no longer "noted only".
+  Regressions fixed: a `tests/conftest.py`-only PR is `ABSTAIN` with the harness reason instead of
+  `BASELINE_FAIL`; a `package.json` that gains or loses an unrelated `scripts` key is "noted", not
+  promoted; dotfile patterns (`.editorconfig`, `.github/**`) in `non_source_paths` and in include/exclude
+  globs match (a leading `.` was being stripped); `.nocheat-config.json` is no longer also listed as "noted";
+  a failed copy of the host `node_modules` no longer mounts an ancestor's instead; the `node_modules` link
+  check follows symlinks committed by the PR, and package-local `node_modules` deeper than two levels are
+  mounted by the built-in TS pack; script-mode (`test.py`) concurrency traces replay again; stateful
+  contracts no longer crash on optional modules that do not exist unless `symbolic_execution` is used;
+  `NOCHEAT_ORACLE_PLUGINS` ignores a `.dist-info` or module that lives in the PR's checkout; a baseline
+  failure with plugin autoload off says how to turn it back on (`BASELINE_HINT`); `explain` knows the
+  new reason codes. Known and unchanged: code the PR itself adds to production modules can observe its own
+  source, and the CI workflow (kind 2) can set `PYTEST_ADDOPTS`, `NODE_OPTIONS` and other environment.
 - **Two kinds of unjudged changes** (owner decision, 2026-11-28, refines the next item). Kind 1, the gate
   cannot judge it, stays `ABSTAIN` (exit 3 in `enforce`): unsupported-language source, extension-less and
   binary files, submodule pointers, symlinks, `.nocheat-contracts.json` (`GATE_CONTRACT_FILE_CHANGED`),
@@ -39,7 +65,9 @@
   changes that were `ABSTAIN` in the unreleased build are `PASS`/unchanged again but now listed; against v0.1.7
   they were already silent, so for them the visible change is the new listing.
 - **Unknown changed files now ABSTAIN** (owner decision 2, 2026-11-28, scope widened the same day
-  from "listed languages" to "everything that is not known"). A changed path that is neither a
+  from "listed languages" to "everything that is not known"; the *two kinds* item above later moved
+  build/config/workflow/lock/json/yaml files, `Makefile`, `Dockerfile` and `pyproject.toml`/`package.json`
+  out of this list into "noted only", so read those names below as they were in this first form). A changed path that is neither a
   supported source (`.py`, TS/JS) nor a *known non-source* makes the verdict `ABSTAIN` and the reason
   names the files (first five and the total): `UNSUPPORTED_LANGUAGE_SOURCE_CHANGES` for listed
   languages (`.go .rs .java .rb .c .cpp .sh` ...) and `UNRECOGNIZED_CHANGED_FILES` for everything
@@ -59,12 +87,15 @@
   crosses directories, a pattern without `/` matches the file name at any depth). A PR that adds,
   edits, renames or deletes that file gets `NONSOURCE_CONFIG_CHANGE_REQUIRES_REVIEW` and the new
   content is not applied; an unusable base config gives `NONSOURCE_CONFIG_INVALID` and no extras.
-  The config file itself is never a known non-source. The earlier top-level `fixtures/`/`testdata/`
-  exemption is gone; add `testdata/**` to the config if you want it.
+  The config file itself is never a known non-source. The earlier blanket `fixtures/`/`testdata/`
+  exemption for unrecognised files is gone (add `testdata/**` to the config if you want it); a `.py` file
+  directly under a top-level `fixtures/`, `testdata/` or `__fixtures__/` is still not analysed as source, as
+  before, and is reported as an unrecognised file.
 - **`ABSTAIN` now exits 3 in `enforce` mode by default** (owner decision 3, 2026-11-28). Before, an
   `ABSTAIN` exited `0` unless `abstain-policy: fail` was set. `--abstain-policy` (and the Action input)
   is now unset by default, which means `fail` in `enforce`; an explicit `warn` still exits `0`
-  and always wins. `observe` mode still always exits `0`. The Action input default changed from
+  and always wins. `observe` mode still exits `0` (except exit `4` when the gate refuses to run for a
+  `pull_request_target` / `workflow_run` event). The Action input default changed from
   `warn` to empty. Anyone who relied on the old default must now set `abstain-policy: warn`.
   The step summary states the exit code of an enforce-mode `ABSTAIN`.
 

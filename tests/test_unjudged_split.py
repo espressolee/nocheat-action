@@ -35,7 +35,7 @@ def run(repo):
     ("uv.lock", "version = 1\n"), ("Cargo.lock", "# c\n"), ("go.sum", "x\n"),
     ("Makefile", "all:\n\techo hi\n"), ("Dockerfile", "FROM scratch\n"),
     ("settings.json", "{}\n"), ("config.yaml", "a: 1\n"), ("conf/app.yml", "a: 1\n"),
-    ("tsconfig.json", "{}\n"), (".gitignore", "*.pyc\n"),
+    (".eslintrc.json", "{}\n"), (".gitignore", "*.pyc\n"),  # tsconfig*.json moved to the harness list (2026-11-29)
 ])
 def test_build_config_workflow_lock_files_are_noted_and_do_not_change_the_verdict(tmp_path, capsys, path, content):
     repo = scenario(tmp_path, edit=changed({path: content}))

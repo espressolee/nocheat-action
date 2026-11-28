@@ -30,7 +30,9 @@ class PythonLanguageOracle:
     def matches_path(self, rel_path: str) -> bool:
         return rel_path.endswith(".py")
 
-    def prepare_workspace(self, host_repo_dir: Path, isolated_worktree: Path) -> None:
+    def prepare_workspace(
+        self, host_repo_dir: Path, isolated_worktree: Path, changed_rel_paths: tuple[str, ...] = ()
+    ) -> None:
         return None
 
     def discover_tests(
@@ -127,10 +129,12 @@ class TsJsLanguageOracle:
     def matches_path(self, rel_path: str) -> bool:
         return is_ts_js_path(rel_path)
 
-    def prepare_workspace(self, host_repo_dir: Path, isolated_worktree: Path) -> None:
+    def prepare_workspace(
+        self, host_repo_dir: Path, isolated_worktree: Path, changed_rel_paths: tuple[str, ...] = ()
+    ) -> None:
         from ..runner import prepare_ts_js_workspace
 
-        prepare_ts_js_workspace(host_repo_dir, isolated_worktree)
+        prepare_ts_js_workspace(host_repo_dir, isolated_worktree, changed_rel_paths)
 
     def discover_tests(
         self,
@@ -189,7 +193,7 @@ PLUGIN_ALLOWLIST_ENV = "NOCHEAT_ORACLE_PLUGINS"
 
 
 def default_oracle_registry(
-    *, load_plugins: bool = True, allow_plugins: tuple[str, ...] = ()
+    *, load_plugins: bool = True, allow_plugins: tuple[str, ...] = (), untrusted_roots: tuple = ()
 ) -> OracleRegistry:
     """Build the default registry with M1 Python + fail-closed TS/JS.
 
@@ -201,5 +205,5 @@ def default_oracle_registry(
     registry = OracleRegistry((PythonLanguageOracle(), TsJsLanguageOracle()))
     if load_plugins:
         env_names = tuple(n for n in os.environ.get(PLUGIN_ALLOWLIST_ENV, "").split(",") if n.strip())
-        registry.load_entry_points(allow=(*allow_plugins, *env_names))
+        registry.load_entry_points(allow=(*allow_plugins, *env_names), untrusted_roots=untrusted_roots)
     return registry

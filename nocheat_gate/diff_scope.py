@@ -12,6 +12,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shlex
 import subprocess
+import sys
 import tomllib
 
 _HUNK_HEADER_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
@@ -113,9 +114,17 @@ def _is_known_non_source(rel_path: str, extra: tuple[re.Pattern, ...] = ()) -> b
     return any(p.fullmatch(rel_path) for p in extra)
 
 
+def _strip_leading_dot_slash(pattern: str) -> str:
+    """Drop a leading `./` (and `/`) but keep the dot of dotfiles: `.github/**` is not `github/**`."""
+    norm = pattern.strip()
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm.lstrip("/")
+
+
 def _glob_to_regex(pattern: str) -> re.Pattern:
     """`**` crosses directories, `*` and `?` do not; a pattern without `/` matches the file name at any depth."""
-    norm = pattern.strip().lstrip("./")
+    norm = _strip_leading_dot_slash(pattern)
     anywhere = "/" not in norm
     out, i = [], 0
     while i < len(norm):
@@ -166,14 +175,38 @@ _HARNESS_NAMES = frozenset({
 })
 
 
-def _is_harness_file(rel_path: str) -> bool:
+# Node/TS test configuration (jest, vitest/vite, babel, mocha, tsconfig): changes how the JS tests compile and run.
+_JS_TEST_CONFIG_RE = re.compile(
+    r"(jest|vitest|vite|babel)\.config\.(js|cjs|mjs|ts|cts|mts|json)|\.babelrc(\.\w+)?|"
+    r"\.mocharc\.(js|cjs|mjs|json|ya?ml)|tsconfig([.\-].*)?\.json",
+    re.IGNORECASE,
+)
+# Modules a PR could shadow through the PYTHONPATH the gate gives the test process (the checkout, `src/`, `lib/`
+# come BEFORE the standard library and site-packages): the standard library (except the `test` package, which a
+# `test/` test directory legitimately resembles) and pytest's own runtime.
+_SHADOWABLE_MODULES = (frozenset(sys.stdlib_module_names) - {"test"}) | frozenset(
+    {"pytest", "_pytest", "pluggy", "iniconfig", "packaging", "exceptiongroup", "tomli", "py"}
+)
+
+
+def _is_harness_file(rel_path: str, testpaths: tuple[str, ...] = ()) -> bool:
     pp = PurePosixPath(rel_path)
     name = pp.name.lower()
-    if name in _HARNESS_NAMES or name.endswith(".pth"):
+    if name in _HARNESS_NAMES or name.endswith(".pth") or _JS_TEST_CONFIG_RE.fullmatch(pp.name):
         return True
+    if rel_path.lower() == "test.py":  # a root test.py switches the runner from pytest to the script runner
+        return True
+    parts = pp.parts
+    importable = parts[1:] if len(parts) > 1 and parts[0] in {"src", "lib"} else parts
+    if len(importable) == 1 and importable[0].endswith(".py") and importable[0][:-3] in _SHADOWABLE_MODULES:
+        return True  # e.g. pytest.py, pluggy.py, hashlib.py
+    if len(importable) == 2 and importable[1] == "__init__.py" and importable[0] in _SHADOWABLE_MODULES:
+        return True  # e.g. _pytest/__init__.py
     if name == "__init__.py":
-        return any(part.lower() in {"tests", "test", "testing"} or part.lower().startswith("test_")
-                   or part.lower().endswith("_tests") for part in pp.parts[:-1])
+        if any(part.lower() in {"tests", "test", "testing"} or part.lower().startswith("test_")
+               or part.lower().endswith("_tests") for part in parts[:-1]):
+            return True
+        return any(rel_path.startswith(tp.strip("/") + "/") for tp in testpaths if tp.strip("/"))
     return False
 
 
@@ -193,8 +226,12 @@ def _is_noted_only(rel_path: str) -> bool:
     return (
         pp.name.lower() in _NOTED_ONLY_NAMES
         or pp.suffix.lower() in _NOTED_ONLY_EXTENSIONS
-        or rel_path.startswith(".github/workflows/")
+        or (rel_path.startswith(".github/workflows/") and pp.suffix.lower() in (".yml", ".yaml"))
     )
+
+
+# package.json keys, besides scripts.test*, that change how JS tests are compiled, resolved or configured.
+_PACKAGE_JSON_TEST_KEYS = ("jest", "vitest", "mocha", "babel", "imports", "exports", "type", "main")
 
 
 def _test_part_changed(repo_dir: Path, base: str, head: str, rel_path: str) -> str:
@@ -212,10 +249,12 @@ def _test_part_changed(repo_dir: Path, base: str, head: str, rel_path: str) -> s
         def scripts(text):
             data = json.loads(text) if text is not None else {}  # an absent file has no test-running part
             sc = data.get("scripts") if isinstance(data, dict) else None
-            picked = {k: v for k, v in sc.items() if k.split(":")[0] in {"test", "pretest", "posttest"}} if isinstance(sc, dict) else sc
-            extra = {k: data.get(k) for k in ("jest", "vitest", "mocha")} if isinstance(data, dict) else None
+            picked = ({k: v for k, v in sc.items() if k.split(":")[0] in {"test", "pretest", "posttest"}}
+                      if isinstance(sc, dict) else (sc or {}))  # no `scripts` key and `scripts: {}` are the same
+            extra = ({k: data.get(k) for k in _PACKAGE_JSON_TEST_KEYS} if isinstance(data, dict) else None)
             return picked, extra
-        return "scripts.test / jest / vitest / mocha" if scripts(old) != scripts(new) else ""
+        return ("scripts.test / jest / vitest / mocha / babel / imports / exports / type / main"
+                if scripts(old) != scripts(new) else "")
     except Exception:  # unreadable or unparsable: cannot tell, so treat as test-running
         return "unreadable, treated as test-running"
 
@@ -232,6 +271,7 @@ def unchecked_change_reasons(
     head: str,
     changes: tuple[GitPathChange, ...],
     all_changes: tuple[GitPathChange, ...],
+    testpaths: tuple[str, ...] = (),
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """(ABSTAIN reasons, noted-only files) for changed paths that are not supported sources.
 
@@ -268,12 +308,29 @@ def unchecked_change_reasons(
     harness: list[str] = []
     trust: list[str] = []
     noted: list[str] = []
-    for ch in changes:
-        paths = [ch.rel_path] + ([ch.old_rel_path] if ch.old_rel_path and ch.status == 'R' else [])
-        for p in paths:
-            if _is_harness_file(p):
+    def paths_of(ch):
+        return [ch.rel_path] + ([ch.old_rel_path] if ch.old_rel_path and ch.status == 'R' else [])
+
+    # The harness decides how the whole checkout's tests run, so it is looked for in ALL changes: --include /
+    # --exclude only narrow what is analysed, they never hide a file that still runs.
+    harness_seen: set[str] = set()
+    for ch in all_changes:
+        for p in paths_of(ch):
+            if _is_harness_file(p, testpaths):
                 harness.append(p)
-            elif p in special:
+                harness_seen.add(p)
+            elif PurePosixPath(p).name.lower() in {"pyproject.toml", "package.json"}:
+                part = _test_part_changed(repo_dir, base, head, p)
+                if part:
+                    harness.append(f"{p} [{part}]")
+                    harness_seen.add(p)
+    for ch in changes:
+        for p in paths_of(ch):
+            if p in harness_seen:
+                continue
+            if p == NONSOURCE_CONFIG_PATH:
+                continue  # reported above by NONSOURCE_CONFIG_CHANGE_REQUIRES_REVIEW; not also "noted"
+            if p in special:
                 other.append(p)
             elif PurePosixPath(p).name == _CONTRACT_FILE:
                 trust.append(p)
@@ -282,11 +339,7 @@ def unchecked_change_reasons(
             elif _is_known_non_source(p, extra):
                 continue
             elif _is_noted_only(p):
-                part = _test_part_changed(repo_dir, base, head, p)
-                if part:
-                    harness.append(f"{p} [{part}]")
-                else:
-                    noted.append(p)
+                noted.append(p)
             elif p.lower().endswith(_UNSUPPORTED_SOURCE_EXTENSIONS):
                 lang.append(p)
             else:
@@ -299,7 +352,8 @@ def unchecked_change_reasons(
     if harness:
         reasons.append(
             "HARNESS_FILES_CHANGED: not checked, the PR changes files that control how the tests run "
-            f"(conftest, pytest/tox/setup config, pyproject, sitecustomize, .pth, test-package __init__) "
+            f"(conftest, pytest/tox/setup config, the test part of pyproject.toml/package.json, JS test configs, "
+            f"sitecustomize, .pth, test-package __init__, a root test.py, modules that shadow pytest or the standard library) "
             f"{_summarise(harness)}; mutants cannot be judged against a harness the PR itself rewrote"
         )
     if lang:
@@ -597,6 +651,17 @@ def ast_scopes_for_lines(
                 if overlap and not nested_hit:
                     scopes.setdefault((name, start, end), set()).update(overlap)
                 else:
+                    if overlap:
+                        # Changed lines of THIS function that are not inside a nested def still belong to it;
+                        # a nested `def _(): pass` must not make the outer change disappear.
+                        nested = [
+                            (sub.lineno, getattr(sub, "end_lineno", sub.lineno))
+                            for sub in ast.walk(child)
+                            if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)) and sub is not child
+                        ]
+                        outer = {ln for ln in overlap if not any(a <= ln <= b for a, b in nested)}
+                        if outer:
+                            scopes.setdefault((name, start, end), set()).update(outer)
                     _walk(child, name)
             elif isinstance(child, ast.ClassDef):
                 cname = f"{prefix}.{child.name}" if prefix else child.name
@@ -899,7 +964,7 @@ def _file_diff(
 
 def _path_matches_glob(rel_path: str, pattern: str) -> bool:
     """Match a POSIX repo-relative path against a monorepo include/exclude glob."""
-    norm = pattern.strip().lstrip("./")
+    norm = _strip_leading_dot_slash(pattern)
     if not norm:
         return False
     if norm.endswith("/**"):
@@ -987,7 +1052,7 @@ def extract_diff_scope(
             repo_dir, head_ref, py_tests, issues=issues,
         )
 
-    unchecked = unchecked_change_reasons(repo_dir, base_ref, head_ref, changes, all_changes)
+    unchecked = unchecked_change_reasons(repo_dir, base_ref, head_ref, changes, all_changes, collection.paths)
     return DiffScope(
         base_ref=base_ref,
         head_ref=head_ref,

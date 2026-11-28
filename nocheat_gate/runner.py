@@ -170,6 +170,8 @@ def _find_pytest_targets(
             )
         )
     for tf in test_files:
+        if Path(tf.rel_path).name == "conftest.py":
+            continue  # fixtures, not tests: `pytest tests/conftest.py` collects nothing (rc 5, a false BASELINE_FAIL)
         if (tf.status != 'D' and (worktree / tf.rel_path).exists() and
                 (pytest_python_files is None or matches_pytest_file(tf.rel_path, pytest_python_files, pytest_testpaths))):
             targets.append(tf.rel_path)
@@ -270,8 +272,9 @@ def _first_link_outside(copy_root: Path, run_root: Path) -> tuple[str, str] | No
             if not os.path.islink(p):
                 continue
             target = os.readlink(p)
-            resolved = os.path.normpath(target if os.path.isabs(target)
-                                        else os.path.join(os.path.realpath(dirpath), target))
+            # realpath, not normpath: a directory symlink committed by the PR on the way (`packages -> /outside`)
+            # must be followed, otherwise `../../packages/x` looks like it stays inside the run.
+            resolved = os.path.realpath(target if os.path.isabs(target) else os.path.join(dirpath, target))
             if resolved != run and not resolved.startswith(run + os.sep):
                 return os.path.relpath(p, copy_root), target
     return None
@@ -379,7 +382,10 @@ def prepare_ts_js_workspace(
         for anc in list(resolved_host.parents)[:2]:
             candidates.append(anc / "node_modules")
         for cand in candidates:
-            if cand.is_dir() and mount_node_modules(cand, wt_nm, root=worktree):
+            if cand.is_dir():
+                # The first node_modules found is THE one. If copying it fails, nothing is mounted: silently
+                # taking an ancestor's node_modules instead would run the tests against different packages.
+                mount_node_modules(cand, wt_nm, root=worktree)
                 break
 
     # Also symlink package-local `node_modules` for monorepo subpackages (e.g. pnpm workspaces)

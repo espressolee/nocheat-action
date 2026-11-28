@@ -238,7 +238,37 @@ def _is_revert_commit(repo_dir: Path, head_ref: str) -> bool:
     if proc.returncode != 0:
         return False
     subj = proc.stdout.strip()
-    return subj.startswith("Revert ") or subj.startswith('Revert "')
+    if not (subj.startswith("Revert ") or subj.startswith('Revert "')):
+        return False
+    return _is_genuine_revert(repo_dir, head_ref)
+
+
+def _patch_id(repo_dir: Path, diff_args: list[str]) -> str | None:
+    diff = subprocess.run(["git", "-C", str(repo_dir), "diff", *diff_args], capture_output=True)
+    if diff.returncode != 0 or not diff.stdout:
+        return None
+    pid = subprocess.run(["git", "-C", str(repo_dir), "patch-id", "--stable"], input=diff.stdout, capture_output=True)
+    out = pid.stdout.split()
+    return out[0].decode() if pid.returncode == 0 and out else None
+
+
+def _is_genuine_revert(repo_dir: Path, head_ref: str) -> bool:
+    """A subject starting with `Revert` is not enough: the commit body must name an ancestor commit
+    (`This reverts commit <sha>.`) and this commit's diff must be exactly that commit's diff reversed."""
+    import re
+
+    body = subprocess.run(["git", "-C", str(repo_dir), "log", "-1", "--format=%B", head_ref],
+                          capture_output=True, text=True)
+    m = re.search(r"This reverts commit ([0-9a-f]{40})", body.stdout) if body.returncode == 0 else None
+    if not m:
+        return False
+    sha = m.group(1)
+    anc = subprocess.run(["git", "-C", str(repo_dir), "merge-base", "--is-ancestor", sha, head_ref], capture_output=True)
+    if anc.returncode != 0:
+        return False
+    undone = _patch_id(repo_dir, [sha, f"{sha}^"])
+    mine = _patch_id(repo_dir, [f"{head_ref}^", head_ref])
+    return undone is not None and undone == mine
 
 
 def _extract_doctest_pairs(source: str | None) -> dict[str, list[tuple[str, str]]]:
