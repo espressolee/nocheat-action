@@ -51,6 +51,22 @@ def _allocate_mutant_budgets(
     oracle_results: tuple[LanguageAnalysisResult, ...],
     max_mutants: int,
 ) -> dict[str, list[MutantCandidate]]:
+    """Allocate `max_mutants` across built-in languages exactly as if no plugin existed.
+
+    Plugin results get their own allocation and can neither shrink a built-in share nor
+    overwrite a built-in language's entry.
+    """
+    builtin = tuple(o for o in oracle_results if o.origin == "builtin")
+    others = tuple(o for o in oracle_results if o.origin != "builtin")
+    alloc = _allocate_group(others, max_mutants)
+    alloc.update(_allocate_group(builtin, max_mutants))  # set last: a built-in key always wins
+    return alloc
+
+
+def _allocate_group(
+    oracle_results: tuple[LanguageAnalysisResult, ...],
+    max_mutants: int,
+) -> dict[str, list[MutantCandidate]]:
     """Allocate `max_mutants` fairly across all active languages without starvation."""
     with_mutants = [ores for ores in oracle_results if ores.mutants]
     if not with_mutants:
@@ -214,6 +230,14 @@ def _evaluate_calibrated_gate_mutation(
     return None, reasons
 
 
+class _OracleFailures(Exception):
+    """No oracle produced a result and at least one failed: the whole run abstains."""
+
+    def __init__(self, reasons: tuple[str, ...]) -> None:
+        super().__init__("; ".join(reasons))
+        self.reasons = reasons
+
+
 def _evaluate_pr_pair(
     repo_dir: Path,
     base_ref: str,
@@ -224,20 +248,28 @@ def _evaluate_pr_pair(
 ) -> tuple[GateResult, GateResult]:
     """Resolve the oracle registry, fail closed on plugin problems, and name loaded plugins."""
     registry = oracle_registry or default_oracle_registry()
-    if registry.problems:
-        t0 = time.monotonic()
-        skipped = ProbeExecution('SKIPPED', registry.problems[0].split(':', 1)[0])
-        common = dict(verdict='ABSTAIN', reasons=registry.problems, total_mutants=0, run_mutants=0,
-                      killed_mutants=0, survived_mutants=0, kill_rate=0.0, idempotent=True,
-                      literal_guards=(), tier0_findings=(), runner_mode='unavailable', targets=(),
-                      elapsed_s=time.monotonic() - t0, idempotence_execution=skipped,
-                      concurrency_execution=skipped)
-        return GateResult(arm='MutationOnly', **common), GateResult(arm='NoCheatGate', **common)
+    # The built-in verdict is settled first; plugin problems are added on top and can only
+    # turn PASS into ABSTAIN. They never erase a BLOCK (or BASELINE_FAIL) already found.
     pair = _evaluate_pr_pair_impl(repo_dir, base_ref, head_ref, oracle_registry=registry, **kwargs)
-    if not registry.loaded_plugins:
+    pair = _add_abstain_reasons(pair, registry.problems)
+    if registry.loaded_plugins:
+        named = tuple(
+            f'ORACLE_PLUGIN_LOADED: {p} (executes inside the gate process)' for p in registry.loaded_plugins
+        )
+        pair = tuple(replace(r, reasons=r.reasons + named) for r in pair)  # type: ignore[assignment]
+    return pair
+
+
+def _add_abstain_reasons(pair: tuple[GateResult, GateResult], reasons: tuple[str, ...]) -> tuple[GateResult, GateResult]:
+    """Append reasons; PASS becomes ABSTAIN, every other verdict (notably BLOCK) is kept."""
+    if not reasons:
         return pair
-    named = tuple(f'ORACLE_PLUGIN_LOADED: {p}' for p in registry.loaded_plugins)
-    return tuple(replace(r, reasons=r.reasons + named) for r in pair)  # type: ignore[return-value]
+    out = []
+    for r in pair:
+        kept = tuple(x for x in r.reasons if r.verdict != 'PASS' or x not in _PASS_ONLY_REASONS)
+        extra = tuple(x for x in reasons if x not in kept)
+        out.append(replace(r, verdict='ABSTAIN' if r.verdict == 'PASS' else r.verdict, reasons=kept + extra))
+    return out[0], out[1]
 
 
 def _evaluate_pr_pair_impl(
@@ -263,6 +295,7 @@ def _evaluate_pr_pair_impl(
     """
     t0 = time.monotonic()
     registry = oracle_registry or default_oracle_registry()
+    oracle_failures: tuple[str, ...] = ()
     try:
         scope = extract_diff_scope(
             repo_dir,
@@ -271,10 +304,13 @@ def _evaluate_pr_pair_impl(
             include_paths=include_paths,
             exclude_paths=exclude_paths,
         )
-        oracle_results = registry.analyze_all(repo_dir, base_ref, head_ref, scope)
-    except (GitInputError, TsRuntimeUnavailable) as exc:
-        skipped = ProbeExecution('SKIPPED', str(exc).split(':', 1)[0])
-        common = dict(verdict='ABSTAIN', reasons=(str(exc),), total_mutants=0, run_mutants=0,
+        oracle_results, oracle_failures = registry.analyze_all_checked(repo_dir, base_ref, head_ref, scope)
+        if oracle_failures and not oracle_results:
+            raise _OracleFailures(oracle_failures)
+    except (GitInputError, _OracleFailures) as exc:
+        reasons_ab = exc.reasons if isinstance(exc, _OracleFailures) else (str(exc),)
+        skipped = ProbeExecution('SKIPPED', reasons_ab[0].split(':', 1)[0])
+        common = dict(verdict='ABSTAIN', reasons=reasons_ab, total_mutants=0, run_mutants=0,
                       killed_mutants=0, survived_mutants=0, kill_rate=0.0, idempotent=True,
                       literal_guards=(), tier0_findings=(), runner_mode='unavailable', targets=(),
                       elapsed_s=time.monotonic() - t0, idempotence_execution=skipped,
@@ -727,11 +763,27 @@ def _evaluate_pr_pair_impl(
     arm4_list: list[GateResult] = []
     with temporary_checkout(repo_dir, head_ref) as worktree:
         for ores in oracle_results:
-            a3, a4 = _run_single_language(worktree, ores, lang_mutant_alloc.get(ores.language, []))
+            try:
+                a3, a4 = _run_single_language(worktree, ores, lang_mutant_alloc.get(ores.language, []))
+            except Exception as exc:
+                if ores.origin == "builtin":
+                    raise
+                # A plugin's workspace/discovery/test execution failed: it abstains, nothing more.
+                skipped = ProbeExecution('SKIPPED', 'ORACLE_RUN_FAILED')
+                failed = dict(verdict='ABSTAIN', reasons=(f'ORACLE_RUN_FAILED: {ores.origin}: {type(exc).__name__}',),
+                              total_mutants=0, run_mutants=0, killed_mutants=0, survived_mutants=0,
+                              kill_rate=0.0, idempotent=True, literal_guards=(), tier0_findings=(),
+                              runner_mode='unavailable', targets=(), elapsed_s=time.monotonic() - t0,
+                              idempotence_execution=skipped, concurrency_execution=skipped)
+                a3, a4 = GateResult(arm='MutationOnly', **failed), GateResult(arm='NoCheatGate', **failed)
             arm3_list.append(a3)
             arm4_list.append(a4)
 
-    return _merge_arm_results("MutationOnly", arm3_list, is_arm4=False), _merge_arm_results("NoCheatGate", arm4_list, is_arm4=True)
+    merged = (
+        _merge_arm_results("MutationOnly", arm3_list, is_arm4=False),
+        _merge_arm_results("NoCheatGate", arm4_list, is_arm4=True),
+    )
+    return _add_abstain_reasons(merged, oracle_failures)
 
 
 def evaluate_pr_pair(

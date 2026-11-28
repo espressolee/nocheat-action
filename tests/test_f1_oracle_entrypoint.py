@@ -107,7 +107,7 @@ def test_opted_in_plugin_replacing_builtin_abstains_never_passes(
     monkeypatch.syspath_prepend(str(site))
     monkeypatch.setenv(ENV, "f1_replace_dist")
     res = evaluate_nocheat_gate(_cheat_repo(tmp_path), "main", "HEAD")
-    assert res.verdict == "ABSTAIN"
+    assert res.verdict == "BLOCK"  # round 2: plugin trouble is added on top of the built-in BLOCK, never replaces it
     assert any(r.startswith("ORACLE_PLUGIN_REPLACES_BUILTIN") for r in res.reasons), res.reasons
 
 
@@ -123,7 +123,7 @@ def test_opted_in_plugin_for_new_language_loads_and_is_named(tmp_path: Path, mon
     # The cheating PR is still judged by the built-in Python oracle, and the report names the plugin.
     res = evaluate_nocheat_gate(_cheat_repo(tmp_path), "main", "HEAD")
     assert res.verdict == "BLOCK"
-    assert "ORACLE_PLUGIN_LOADED: f1_extra_dist==1.0:f1_extra_mod" in res.reasons
+    assert any(r.startswith("ORACLE_PLUGIN_LOADED: f1_extra_dist==1.0:f1_extra_mod") for r in res.reasons)
 
 
 def test_class_entry_point_is_instantiated_not_registered_as_class(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -142,14 +142,14 @@ def test_opted_in_plugin_that_fails_to_load_abstains(tmp_path: Path, monkeypatch
     monkeypatch.syspath_prepend(str(site))
     monkeypatch.setenv(ENV, "f1_broken_dist")
     res = evaluate_nocheat_gate(_cheat_repo(tmp_path), "main", "HEAD")
-    assert res.verdict == "ABSTAIN"
+    assert res.verdict == "BLOCK"  # round 2: plugin trouble is added on top of the built-in BLOCK, never replaces it
     assert any(r.startswith("ORACLE_PLUGIN_LOAD_FAILED") for r in res.reasons), res.reasons
 
 
 def test_opted_in_plugin_not_installed_abstains(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv(ENV, "f1_does_not_exist_dist")
     res = evaluate_nocheat_gate(_cheat_repo(tmp_path), "main", "HEAD")
-    assert res.verdict == "ABSTAIN"
+    assert res.verdict == "BLOCK"  # round 2: plugin trouble is added on top of the built-in BLOCK, never replaces it
     assert any(r.startswith("ORACLE_PLUGIN_NOT_FOUND") for r in res.reasons), res.reasons
 
 

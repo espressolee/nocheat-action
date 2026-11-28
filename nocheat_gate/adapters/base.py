@@ -7,10 +7,11 @@ language packs can register via `nocheat.oracles` entry points.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib import metadata
 from pathlib import Path
 import re
+import unicodedata
 from typing import Iterable
 from typing import Any, Protocol, runtime_checkable
 
@@ -40,6 +41,8 @@ class LanguageAnalysisResult:
     literal_guards: tuple[LiteralGuardHit, ...] = ()
     tier0_findings: tuple[Tier0Finding, ...] = ()
     test_degraded: bool = False
+    # Set by the registry, never trusted from the oracle: "builtin" or "plugin:<dist>==<ver>:<ep>".
+    origin: str = "builtin"
 
 
 @runtime_checkable
@@ -85,6 +88,11 @@ class LanguagePack(LanguageOracle, Protocol):
     ) -> Any: ...
 
 
+def _norm_lang(language: str) -> str:
+    """Language keys compare after NFKC, whitespace strip and case folding."""
+    return unicodedata.normalize("NFKC", str(language)).strip().casefold()
+
+
 def _norm_dist(name: str) -> str:
     """PEP 503-style normalisation so `My_Dist` and `my-dist` name the same distribution."""
     return re.sub(r"[-_.]+", "-", name.strip()).lower()
@@ -97,10 +105,34 @@ class OracleRegistry:
         self._oracles: list[LanguageOracle] = list(oracles)
         self._problems: list[str] = []
         self._loaded_plugins: list[str] = []
+        # Oracles passed to the constructor are the built-ins: their language keys are protected
+        # and their classes are fingerprinted so plugin code that patches them is detected.
+        self._builtin_ids: set[int] = {id(o) for o in oracles}
+        self._builtin_langs: set[str] = {_norm_lang(o.language) for o in oracles}
+        self._fingerprints = self._fingerprint()
+        self._plugin_labels: dict[int, str] = {}
 
-    def register(self, oracle: LanguageOracle) -> None:
-        self._oracles = [o for o in self._oracles if o.language != oracle.language]
+    def _fingerprint(self) -> tuple[tuple[type, dict], ...]:
+        return tuple((type(o), dict(vars(type(o)))) for o in self._oracles if id(o) in self._builtin_ids)
+
+    def _builtin_tampered(self) -> bool:
+        return any(dict(vars(cls)) != snap for cls, snap in self._fingerprints)
+
+    def has_language(self, language: str) -> bool:
+        key = _norm_lang(language)
+        return any(_norm_lang(o.language) == key for o in self._oracles)
+
+    def register(self, oracle: LanguageOracle, *, replace_builtin: bool = False) -> None:
+        """Add an oracle. A built-in language is replaced only with an explicit `replace_builtin=True`."""
+        key = _norm_lang(oracle.language)
+        if key in self._builtin_langs and not replace_builtin:
+            raise ValueError(f"refusing to replace built-in oracle language {oracle.language!r}")
+        self._oracles = [o for o in self._oracles if _norm_lang(o.language) != key]
         self._oracles.append(oracle)
+        if replace_builtin:
+            self._builtin_ids.add(id(oracle))
+            self._builtin_langs.add(key)
+            self._fingerprints = self._fingerprint()
 
     @property
     def oracles(self) -> tuple[LanguageOracle, ...]:
@@ -111,6 +143,50 @@ class OracleRegistry:
             if oracle.language == language:
                 return oracle
         return None
+
+    def analyze_all_checked(
+        self,
+        repo_dir: Path,
+        base_ref: str,
+        head_ref: str,
+        scope: DiffScope,
+    ) -> tuple[tuple[LanguageAnalysisResult, ...], tuple[str, ...]]:
+        """Like `analyze_all`, but one oracle's failure never discards another oracle's result.
+
+        Built-in oracles run first (registration order). Every result is bound to the oracle that
+        produced it: its `origin` is stamped here, and a result whose `language` differs from its
+        oracle's is dropped. Failures come back as reason strings; the caller can only add them to
+        the final verdict, never use them to replace a built-in finding.
+        """
+        from .ts_js import TsRuntimeUnavailable
+
+        changed_paths = tuple(f.rel_path for f in (*scope.prod_files, *scope.test_files))
+        results: list[LanguageAnalysisResult] = []
+        failures: list[str] = []
+        for oracle in self._oracles:
+            builtin = id(oracle) in self._builtin_ids
+            who = "builtin" if builtin else self._plugin_labels.get(id(oracle), "plugin")
+            try:
+                language = str(oracle.language)
+                if not any(oracle.matches_path(p) for p in changed_paths):
+                    continue
+                res = oracle.analyze_diff(repo_dir, base_ref, head_ref, scope)
+            except TsRuntimeUnavailable as exc:
+                failures.append(str(exc))
+                continue
+            except Exception as exc:
+                failures.append(f"ORACLE_ANALYSIS_FAILED: {who}: {type(exc).__name__}")
+                continue
+            if not isinstance(res, LanguageAnalysisResult):
+                failures.append(f"ORACLE_ANALYSIS_FAILED: {who}: invalid result")
+                continue
+            if res.language != language:
+                failures.append(
+                    f"ORACLE_RESULT_LANGUAGE_MISMATCH: {who} language={language!r} returned {res.language!r}"
+                )
+                continue
+            results.append(replace(res, origin="builtin" if builtin else f"plugin:{who}"))
+        return tuple(results), tuple(failures)
 
     def analyze_all(
         self,
@@ -158,13 +234,19 @@ class OracleRegistry:
         seen: set[str] = set()
         loaded = 0
         for ep in eps:
-            dist = getattr(ep, "dist", None)
-            dist_name = _norm_dist(getattr(dist, "name", None) or "")
-            if dist_name not in wanted:
-                continue
-            seen.add(dist_name)
-            label = f"{getattr(dist, 'name', dist_name)}=={getattr(dist, 'version', '?')}:{ep.name}"
             try:
+                dist = getattr(ep, "dist", None)
+                dist_name = _norm_dist(getattr(dist, "name", None) or "")
+                if dist_name not in wanted:
+                    continue
+                seen.add(dist_name)
+                label = f"{getattr(dist, 'name', dist_name)}=={getattr(dist, 'version', '?')}:{ep.name}"
+            except Exception as exc:
+                self._problems.append(f"ORACLE_PLUGIN_LOAD_FAILED: entry point metadata: {type(exc).__name__}")
+                continue
+            try:
+                # An allowed plugin executes arbitrary code in this process from here on; the
+                # fingerprint check after the loop is a tripwire, not a sandbox.
                 obj = ep.load()
                 oracle = obj() if isinstance(obj, type) or (callable(obj) and not isinstance(obj, LanguageOracle)) else obj
             except Exception as exc:
@@ -173,14 +255,22 @@ class OracleRegistry:
             if isinstance(oracle, type) or not isinstance(oracle, LanguageOracle):
                 self._problems.append(f"ORACLE_PLUGIN_INVALID: {label}")
                 continue
-            if self.get(oracle.language) is not None:
+            try:
+                clash = self.has_language(oracle.language)
+            except Exception as exc:
+                self._problems.append(f"ORACLE_PLUGIN_INVALID: {label}: {type(exc).__name__}")
+                continue
+            if clash:
                 self._problems.append(
-                    f"ORACLE_PLUGIN_REPLACES_BUILTIN: {label} language={oracle.language}"
+                    f"ORACLE_PLUGIN_REPLACES_BUILTIN: {label} language={oracle.language!r}"
                 )
                 continue
             self.register(oracle)
+            self._plugin_labels[id(oracle)] = label
             self._loaded_plugins.append(label)
             loaded += 1
         for name in sorted(wanted - seen):
             self._problems.append(f"ORACLE_PLUGIN_NOT_FOUND: {name}")
+        if self._builtin_tampered():
+            self._problems.append("ORACLE_PLUGIN_TAMPERED_BUILTIN: a built-in oracle class changed while plugins loaded")
         return loaded
