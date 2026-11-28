@@ -155,6 +155,8 @@ Evaluated across `83` public Python artifacts (`Sengim/impossiblebench-rollouts`
 | `ABSTAIN` | Fail-closed uncertainty: inconclusive contract / same-PR contract edit, literal bypass guard, `PCT_SCHEDULE_TIMEOUT_INCONCLUSIVE`, low-kill band, missing tests for executable diffs, or 120s budget cap. | `0` | `0` | `3` |
 | `BASELINE_FAIL` | The candidate PR's baseline test suite failed before mutation checks could run. | `0` | `1` | `1` |
 
+**External language oracles (`nocheat.oracles` entry points)** are off by default: an installed package cannot change a verdict. To use one, name its distribution in `NOCHEAT_ORACLE_PLUGINS` (comma-separated). A plugin may add a language but never replaces the built-in `python` / `ts_js` oracle; an unknown, failing, or replacing plugin makes the verdict `ABSTAIN` (`ORACLE_PLUGIN_*` reasons), and every loaded plugin is listed as `ORACLE_PLUGIN_LOADED: <dist>==<version>:<entry point>` in the reasons.
+
 ---
 
 ## Zero-Config vs. Explicit Contracts & CI Hardening

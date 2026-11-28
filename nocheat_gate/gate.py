@@ -219,6 +219,32 @@ def _evaluate_pr_pair(
     base_ref: str,
     head_ref: str,
     *,
+    oracle_registry: OracleRegistry | None = None,
+    **kwargs,
+) -> tuple[GateResult, GateResult]:
+    """Resolve the oracle registry, fail closed on plugin problems, and name loaded plugins."""
+    registry = oracle_registry or default_oracle_registry()
+    if registry.problems:
+        t0 = time.monotonic()
+        skipped = ProbeExecution('SKIPPED', registry.problems[0].split(':', 1)[0])
+        common = dict(verdict='ABSTAIN', reasons=registry.problems, total_mutants=0, run_mutants=0,
+                      killed_mutants=0, survived_mutants=0, kill_rate=0.0, idempotent=True,
+                      literal_guards=(), tier0_findings=(), runner_mode='unavailable', targets=(),
+                      elapsed_s=time.monotonic() - t0, idempotence_execution=skipped,
+                      concurrency_execution=skipped)
+        return GateResult(arm='MutationOnly', **common), GateResult(arm='NoCheatGate', **common)
+    pair = _evaluate_pr_pair_impl(repo_dir, base_ref, head_ref, oracle_registry=registry, **kwargs)
+    if not registry.loaded_plugins:
+        return pair
+    named = tuple(f'ORACLE_PLUGIN_LOADED: {p}' for p in registry.loaded_plugins)
+    return tuple(replace(r, reasons=r.reasons + named) for r in pair)  # type: ignore[return-value]
+
+
+def _evaluate_pr_pair_impl(
+    repo_dir: Path,
+    base_ref: str,
+    head_ref: str,
+    *,
     min_kill_rate: float = 0.75,
     max_mutants: int = 24,
     per_mutant_timeout_s: float = 5.0,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from ..diff_scope import DiffScope, git_show_file
@@ -184,9 +185,21 @@ class TsJsLanguageOracle:
         )
 
 
-def default_oracle_registry(*, load_plugins: bool = True) -> OracleRegistry:
-    """Build the default registry with M1 Python + fail-closed TS/JS + optional plugins."""
+PLUGIN_ALLOWLIST_ENV = "NOCHEAT_ORACLE_PLUGINS"
+
+
+def default_oracle_registry(
+    *, load_plugins: bool = True, allow_plugins: tuple[str, ...] = ()
+) -> OracleRegistry:
+    """Build the default registry with M1 Python + fail-closed TS/JS.
+
+    External `nocheat.oracles` entry points are OFF by default. They load only from the
+    distributions named in `allow_plugins` or in the comma-separated NOCHEAT_ORACLE_PLUGINS
+    environment variable, they can add a language but never replace a built-in one, and any
+    failure is reported through `registry.problems` (the gate then ABSTAINs).
+    """
     registry = OracleRegistry((PythonLanguageOracle(), TsJsLanguageOracle()))
     if load_plugins:
-        registry.load_entry_points()
+        env_names = tuple(n for n in os.environ.get(PLUGIN_ALLOWLIST_ENV, "").split(",") if n.strip())
+        registry.load_entry_points(allow=(*allow_plugins, *env_names))
     return registry
