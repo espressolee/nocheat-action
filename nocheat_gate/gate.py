@@ -272,6 +272,22 @@ def _unsupported_reasons(scope: DiffScope) -> tuple[str, ...]:
     return (f"UNSUPPORTED_LANGUAGE_SOURCE_CHANGES: not checked, no oracle for: {shown}",)
 
 
+def _unmatched_reasons(registry: OracleRegistry, scope: DiffScope) -> tuple[str, ...]:
+    """A changed source file (by the diff scope's case-insensitive rule) that no oracle matches
+    would otherwise be skipped silently (for example `Billing.PY`): ABSTAIN naming the files."""
+    unmatched: list[str] = []
+    for f in (*scope.prod_files, *scope.test_files):
+        try:
+            if not any(o.matches_path(f.rel_path) for o in registry.oracles):
+                unmatched.append(f.rel_path)
+        except Exception:
+            unmatched.append(f.rel_path)  # an oracle that cannot say is not a match
+    if not unmatched:
+        return ()
+    shown = ", ".join(sorted(set(unmatched))[:5]) + (f" (+{len(set(unmatched)) - 5} more)" if len(set(unmatched)) > 5 else "")
+    return (f"NO_ORACLE_MATCHED_CHANGED_SOURCE: not checked, no oracle matched: {shown}",)
+
+
 def _add_abstain_reasons(pair: tuple[GateResult, GateResult], reasons: tuple[str, ...]) -> tuple[GateResult, GateResult]:
     """Append reasons; PASS becomes ABSTAIN, every other verdict (notably BLOCK) is kept."""
     if not reasons:
@@ -320,7 +336,7 @@ def _evaluate_pr_pair_impl(
         oracle_results, oracle_failures = registry.analyze_all_checked(repo_dir, base_ref, head_ref, scope)
         if oracle_failures and not oracle_results:
             raise _OracleFailures(oracle_failures + _unsupported_reasons(scope))
-        unsupported = _unsupported_reasons(scope)
+        unsupported = _unsupported_reasons(scope) + _unmatched_reasons(registry, scope)
     except (GitInputError, _OracleFailures) as exc:
         reasons_ab = exc.reasons if isinstance(exc, _OracleFailures) else (str(exc),)
         skipped = ProbeExecution('SKIPPED', reasons_ab[0].split(':', 1)[0])

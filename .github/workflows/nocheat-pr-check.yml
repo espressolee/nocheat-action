@@ -41,6 +41,8 @@ jobs:
         with:
           python-version: '3.12'
       - run: python3 -m pip install "pytest>=8.0"
+      # Default enforce policy: BLOCK exits 2 and ABSTAIN exits 3, so a PR to this repository that the
+      # gate cannot judge fails this job. Add `abstain-policy: warn` to let ABSTAIN pass with a warning.
       - uses: ./
         with:
           mode: enforce

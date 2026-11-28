@@ -88,10 +88,24 @@ jobs:
           echo "enforce_rc=$RC"
           test "$RC" -eq 2
 
-      - name: Scenario 4 — Self-modified contract PR (expect ABSTAIN / exit 0)
+      - name: Scenario 4 — Self-modified contract PR (expect ABSTAIN / exit 0 with abstain-policy warn)
         uses: ./
         with:
           repo: ${{ steps.setup-demos.outputs.root }}/pr4_contract_tamper
           base-ref: main
           head-ref: HEAD
           mode: enforce
+          abstain-policy: warn
+
+      - name: Scenario 4b — Same PR with the default enforce policy (expect ABSTAIN / exit 3)
+        run: |
+          set +e
+          PYTHONPATH="$GITHUB_WORKSPACE" python3 -B -m nocheat_gate.cli \
+            --repo "${{ steps.setup-demos.outputs.root }}/pr4_contract_tamper" \
+            --base main \
+            --head HEAD \
+            --mode enforce
+          RC=$?
+          set -e
+          echo "enforce_rc=$RC"
+          test "$RC" -eq 3

@@ -252,8 +252,12 @@ def mount_node_modules(src: Path, dst: Path) -> bool:
     """Give a run its own copy of a host `node_modules` (copy-on-write clone where supported).
 
     The mount used to be a symlink, so anything a test runner wrote under it (caches, `.vite`)
-    landed in the host directory and was visible to every later run. A copy keeps writes inside
-    the run. Returns False, leaving nothing at `dst`, when the copy fails: the test runner is then
+    landed in the host directory and was visible to every later run. A write through an ordinary
+    file or directory of the copy now stays inside the run. Known limits (tests/test_semr2_*):
+    an absolute symlink inside `node_modules`, or a `node_modules` symlink the PR itself commits,
+    still points at the host, and the test process runs as the same user so it can write to the
+    host path directly. This prevents accidental cross-run contamination, not a malicious test.
+    Cost: a full copy where the file system cannot clone (see CHANGELOG). Returns False, leaving nothing at `dst`, when the copy fails: the test runner is then
     simply unavailable and the gate abstains instead of running against a shared directory.
     """
     try:
@@ -287,7 +291,7 @@ def prepare_ts_js_workspace(
     changed_rel_paths: tuple[str, ...] = (),
 ) -> None:
     """Mount host `.gitignore`d `node_modules` into the isolated `git archive` checkout as an isolated copy
-    (see `mount_node_modules`): a run can read it but nothing it writes reaches the host or other runs.
+    (see `mount_node_modules` for what this does and does not isolate).
 
     Fixes dead Jest/Vitest runner detection when `node_modules` is excluded from Git trees while
     keeping source files strictly isolated inside `worktree`.

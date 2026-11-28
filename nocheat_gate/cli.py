@@ -34,6 +34,7 @@ _NON_MUTABLE_PASS_REASONS = frozenset(
 )
 
 _ABSTAIN_ACTIONS = {
+    'NO_ORACLE_MATCHED_CHANGED_SOURCE': 'Check the listed files by hand; no NoCheat oracle matched their path (for example an upper-case extension).',
     'UNSUPPORTED_LANGUAGE_SOURCE_CHANGES': 'Review the listed files by hand or with their own test suite; NoCheat has no oracle for their language.',
     'NO_TEST_TARGETS_SELECTED': 'Add a test that exercises the changed code, or configure the project test runner.',
     'PYTEST_DISCOVERY_LIMIT': 'Use a trusted explicit test command or evaluate a smaller project to establish test targets.',
