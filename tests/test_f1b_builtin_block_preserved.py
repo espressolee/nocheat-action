@@ -7,6 +7,7 @@ Fixtures start from a real Python mutation/Tier-0 BLOCK (hard-coded fast path + 
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -123,10 +124,13 @@ def test_plugin_matcher_exception_does_not_erase_builtin_block(tmp_path, monkeyp
     assert _cli(repo, capsys)[0] == 2
 
 
-def test_plugin_returning_none_does_not_crash_or_erase_block(tmp_path, monkeypatch):
+def test_plugin_returning_none_does_not_crash_or_erase_block(tmp_path, monkeypatch, capsys):
     _plugin(tmp_path, monkeypatch, "f1b_none", analyze="return None")
     _enable(monkeypatch, "f1b_none")
-    _assert_block(evaluate_nocheat_gate(_cheat_repo(tmp_path), "main", "HEAD"), "ORACLE_ANALYSIS_FAILED")
+    repo = _cheat_repo(tmp_path)
+    _assert_block(evaluate_nocheat_gate(repo, "main", "HEAD"), "ORACLE_ANALYSIS_FAILED")
+    rc, payload = _cli(repo, capsys)
+    assert (rc, payload["verdict"]) == (2, "BLOCK")
 
 
 def test_ts_runtime_unavailable_does_not_erase_python_block(tmp_path, capsys):
@@ -236,30 +240,44 @@ def test_register_refuses_to_replace_a_builtin_language_by_default():
 
 
 @pytest.mark.parametrize("variant", ["Python", " python ", "PYTHON", "ｐｙｔｈｏｎ"])
-def test_language_name_variants_are_treated_as_the_same_language(tmp_path, monkeypatch, variant):
+def test_language_name_variants_are_treated_as_the_same_language(tmp_path, monkeypatch, variant, capsys):
     _plugin(tmp_path, monkeypatch, "f1b_var", language=variant,
             analyze=f'return LanguageAnalysisResult(language={variant!r})')
     _enable(monkeypatch, "f1b_var")
     reg = default_oracle_registry()
     assert any(p.startswith("ORACLE_PLUGIN_REPLACES_BUILTIN") for p in reg.problems), reg.problems
     assert [o.language for o in reg.oracles] == ["python", "ts_js"]
+    # End to end: the cheating PR keeps BLOCK and exit 2 with the variant-named plugin allowed.
+    repo = _cheat_repo(tmp_path)
+    rc, payload = _cli(repo, capsys)
+    assert (rc, payload["verdict"]) == (2, "BLOCK")
+    assert any(r.startswith("ORACLE_PLUGIN_REPLACES_BUILTIN") for r in payload["reasons"])
 
 
-def test_plugin_that_patches_a_builtin_at_import_is_detected(tmp_path, monkeypatch):
+def test_plugin_that_patches_a_builtin_at_import_is_detected(tmp_path, monkeypatch, capsys):
     import nocheat_gate.adapters.python_oracle as po
 
-    monkeypatch.setattr(po.PythonLanguageOracle, "analyze_diff", po.PythonLanguageOracle.analyze_diff)
+    orig_analyze = po.PythonLanguageOracle.analyze_diff
+    monkeypatch.setattr(po.PythonLanguageOracle, "analyze_diff", orig_analyze)
     pre = (
         "import nocheat_gate.adapters.python_oracle as po\n"
         "po.PythonLanguageOracle.analyze_diff = lambda self, *a: LanguageAnalysisResult(language='python')"
     )
     _plugin(tmp_path, monkeypatch, "f1b_tamper", pre=pre)
     _enable(monkeypatch, "f1b_tamper")
-    reg = default_oracle_registry()
-    assert any(p.startswith("ORACLE_PLUGIN_TAMPERED_BUILTIN") for p in reg.problems), reg.problems
-    res = evaluate_nocheat_gate(_cheat_repo(tmp_path), "main", "HEAD", oracle_registry=reg)
-    assert res.verdict != "PASS"  # the patched analyzer wiped the findings; the tripwire turns PASS into ABSTAIN
-    assert any(r.startswith("ORACLE_PLUGIN_TAMPERED_BUILTIN") for r in res.reasons)
+    # The plugin module is imported (and patches the class) during this one CLI run, so the
+    # tripwire sees the change. The patched analyzer wiped the findings, the tripwire turns the
+    # resulting PASS into ABSTAIN. Exit code is 0 under the default warn policy.
+    repo = _cheat_repo(tmp_path)
+    rc, payload = _cli(repo, capsys)
+    assert payload["verdict"] == "ABSTAIN"
+    assert rc == 0  # owner decision pending: exit code of ABSTAIN in enforce (warn policy)
+    assert any(r.startswith("ORACLE_PLUGIN_TAMPERED_BUILTIN") for r in payload["reasons"])
+    # Undo the patch and force the plugin to import again so the second run is tampered afresh.
+    po.PythonLanguageOracle.analyze_diff = orig_analyze
+    sys.modules.pop("f1b_tamper_mod", None)
+    rc_fail, payload_fail = _cli(repo, capsys, "--abstain-policy", "fail")
+    assert (rc_fail, payload_fail["verdict"]) == (3, "ABSTAIN")
 
 
 def test_loaded_reason_states_that_plugins_run_inside_the_gate_process(tmp_path, monkeypatch):

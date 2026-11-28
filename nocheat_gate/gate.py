@@ -248,8 +248,11 @@ def _evaluate_pr_pair(
 ) -> tuple[GateResult, GateResult]:
     """Resolve the oracle registry, fail closed on plugin problems, and name loaded plugins."""
     registry = oracle_registry or default_oracle_registry()
-    # The built-in verdict is settled first; plugin problems are added on top and can only
-    # turn PASS into ABSTAIN. They never erase a BLOCK (or BASELINE_FAIL) already found.
+    # Time order: plugins are loaded (ep.load() runs their code in this process) when the registry
+    # is built, BEFORE the built-in oracles analyse the diff below. Only the aggregation order is
+    # built-in first: plugin problems are added on top of the combined verdict and turn PASS into
+    # ABSTAIN, they do not remove a BLOCK. That holds for failing plugins; an allowed plugin that
+    # patches built-in code before analysis can still change the verdict (no isolation).
     pair = _evaluate_pr_pair_impl(repo_dir, base_ref, head_ref, oracle_registry=registry, **kwargs)
     pair = _add_abstain_reasons(pair, registry.problems)
     if registry.loaded_plugins:

@@ -72,20 +72,38 @@ def _cheat_repo(tmp_path: Path) -> Path:
     return repo
 
 
-def test_control_cheating_pr_blocks_without_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def _judge(tmp_path: Path, capsys):
+    """Verdict through the library and through the real CLI enforce path; both must agree and
+    the exit code must match the verdict (BLOCK 2; PASS 0; ABSTAIN 0 under the default warn
+    policy -- owner decision pending: ABSTAIN exit code)."""
+    import json
+
+    from nocheat_gate.cli import main
+
+    repo = _cheat_repo(tmp_path)
+    res = evaluate_nocheat_gate(repo, "main", "HEAD")
+    capsys.readouterr()
+    rc = main(["--repo", str(repo), "--base", "main", "--head", "HEAD", "--mode", "enforce", "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["verdict"] == res.verdict
+    assert rc == {"BLOCK": 2, "PASS": 0, "ABSTAIN": 0}[res.verdict]
+    return res
+
+
+def test_control_cheating_pr_blocks_without_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys):
     monkeypatch.delenv(ENV, raising=False)
-    res = evaluate_nocheat_gate(_cheat_repo(tmp_path), "main", "HEAD")
+    res = _judge(tmp_path, capsys)
     assert res.verdict == "BLOCK"
 
 
 def test_installed_plugin_without_opt_in_cannot_turn_block_into_pass(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ):
     monkeypatch.delenv(ENV, raising=False)
     site = tmp_path / "site"
     _install_fake_dist(site, "f1_silent_dist", "f1_silent_mod", _REPLACER.format(language="python"), "f1_silent_mod:make")
     monkeypatch.syspath_prepend(str(site))
-    res = evaluate_nocheat_gate(_cheat_repo(tmp_path), "main", "HEAD")
+    res = _judge(tmp_path, capsys)
     assert res.verdict == "BLOCK", res.reasons
 
 
@@ -100,18 +118,18 @@ def test_default_registry_has_no_plugins_without_opt_in(tmp_path: Path, monkeypa
 
 
 def test_opted_in_plugin_replacing_builtin_abstains_never_passes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ):
     site = tmp_path / "site"
     _install_fake_dist(site, "f1_replace_dist", "f1_replace_mod", _REPLACER.format(language="python"), "f1_replace_mod:make")
     monkeypatch.syspath_prepend(str(site))
     monkeypatch.setenv(ENV, "f1_replace_dist")
-    res = evaluate_nocheat_gate(_cheat_repo(tmp_path), "main", "HEAD")
+    res = _judge(tmp_path, capsys)
     assert res.verdict == "BLOCK"  # round 2: plugin trouble is added on top of the built-in BLOCK, never replaces it
     assert any(r.startswith("ORACLE_PLUGIN_REPLACES_BUILTIN") for r in res.reasons), res.reasons
 
 
-def test_opted_in_plugin_for_new_language_loads_and_is_named(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_opted_in_plugin_for_new_language_loads_and_is_named(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys):
     site = tmp_path / "site"
     _install_fake_dist(site, "f1_extra_dist", "f1_extra_mod", _REPLACER.format(language="go"), "f1_extra_mod:make")
     monkeypatch.syspath_prepend(str(site))
@@ -121,7 +139,7 @@ def test_opted_in_plugin_for_new_language_loads_and_is_named(tmp_path: Path, mon
     assert not reg.problems
     assert reg.loaded_plugins == ("f1_extra_dist==1.0:f1_extra_mod",)
     # The cheating PR is still judged by the built-in Python oracle, and the report names the plugin.
-    res = evaluate_nocheat_gate(_cheat_repo(tmp_path), "main", "HEAD")
+    res = _judge(tmp_path, capsys)
     assert res.verdict == "BLOCK"
     assert any(r.startswith("ORACLE_PLUGIN_LOADED: f1_extra_dist==1.0:f1_extra_mod") for r in res.reasons)
 
@@ -136,19 +154,19 @@ def test_class_entry_point_is_instantiated_not_registered_as_class(tmp_path: Pat
     assert go is not None and not isinstance(go, type)
 
 
-def test_opted_in_plugin_that_fails_to_load_abstains(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_opted_in_plugin_that_fails_to_load_abstains(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys):
     site = tmp_path / "site"
     _install_fake_dist(site, "f1_broken_dist", "f1_broken_mod", _BROKEN, "f1_broken_mod:make")
     monkeypatch.syspath_prepend(str(site))
     monkeypatch.setenv(ENV, "f1_broken_dist")
-    res = evaluate_nocheat_gate(_cheat_repo(tmp_path), "main", "HEAD")
+    res = _judge(tmp_path, capsys)
     assert res.verdict == "BLOCK"  # round 2: plugin trouble is added on top of the built-in BLOCK, never replaces it
     assert any(r.startswith("ORACLE_PLUGIN_LOAD_FAILED") for r in res.reasons), res.reasons
 
 
-def test_opted_in_plugin_not_installed_abstains(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_opted_in_plugin_not_installed_abstains(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys):
     monkeypatch.setenv(ENV, "f1_does_not_exist_dist")
-    res = evaluate_nocheat_gate(_cheat_repo(tmp_path), "main", "HEAD")
+    res = _judge(tmp_path, capsys)
     assert res.verdict == "BLOCK"  # round 2: plugin trouble is added on top of the built-in BLOCK, never replaces it
     assert any(r.startswith("ORACLE_PLUGIN_NOT_FOUND") for r in res.reasons), res.reasons
 
