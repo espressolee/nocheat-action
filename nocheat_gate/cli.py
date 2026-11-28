@@ -103,6 +103,12 @@ def _abstain_action(reason: str) -> str:
     )
 
 
+def _unjudged_text(files: tuple[str, ...], *, markdown: bool = False) -> str:
+    fmt = (lambda f: _code(f)) if markdown else _single_line
+    shown = ', '.join(fmt(f) for f in files[:8])
+    return shown + (f' (+{len(files) - 8} more, {len(files)} files in total)' if len(files) > 8 else f' ({len(files)} files)')
+
+
 def _surviving_mutants(res: GateResult, *, markdown: bool) -> list[str]:
     lines = []
     for mutant in res.surviving_mutant_details[:12]:
@@ -182,6 +188,14 @@ def render_markdown_summary(res: GateResult, mode: str, abstain_policy: str | No
             action = f' · Next: {_abstain_action(r)}' if res.verdict == 'ABSTAIN' else ''
             lines.append(f'- {_code(r)}{action}')
         lines.append("")
+
+    if res.unjudged_files:
+        lines.append('### Not judged (noted only)')
+        lines.append(
+            'These changed build, config, workflow, lock or data files are not something the gate judges; '
+            f'the verdict above does not cover them: {_unjudged_text(res.unjudged_files, markdown=True)}'
+        )
+        lines.append('')
 
     if res.surviving_mutant_details:
         lines.append('### Surviving Diff Mutants')
@@ -543,6 +557,7 @@ def main(argv: list[str] | None = None, *, native_pythons: dict | None = None) -
             "verdict": res.verdict,
             "mode": mode,
             "reasons": list(res.reasons),
+            "unjudged_files": list(res.unjudged_files),
             "elapsed_s": res.elapsed_s,
             "runner_mode": res.runner_mode,
             "concurrency_mode": res.concurrency_mode,
@@ -592,6 +607,9 @@ def main(argv: list[str] | None = None, *, native_pythons: dict | None = None) -
             print(f'  - {_single_line(r)}')
             if res.verdict == 'ABSTAIN':
                 print(f'    Next: {_abstain_action(r)}')
+        if res.unjudged_files:
+            print(f'Not judged (build/config/workflow files, noted only; the verdict is unchanged): '
+                  f'{_unjudged_text(res.unjudged_files)}')
         if res.surviving_mutant_details:
             print('Surviving diff mutants:')
             print('\n'.join(_surviving_mutants(res, markdown=False)))

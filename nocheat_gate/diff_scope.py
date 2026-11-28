@@ -72,6 +72,8 @@ class DiffScope:
     issues: tuple[str, ...] = ()
     # ABSTAIN reasons for changed paths (after include/exclude) that nothing checks; see unchecked_change_reasons.
     unchecked_reasons: tuple[str, ...] = ()
+    # Changed build/config/workflow/lock/data files the gate does not judge (named, verdict unchanged).
+    unjudged_files: tuple[str, ...] = ()
 
 
 # Extensions of programming languages that no built-in oracle analyses. This is a new, deliberately
@@ -160,7 +162,7 @@ def _special_mode_paths(repo_dir: Path, base: str, head: str) -> frozenset[str]:
 # file. Not exemptible by `.nocheat-config.json`. `__init__.py` counts only inside test-like directories.
 _HARNESS_NAMES = frozenset({
     "conftest.py", "pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml", "tox.ini", "setup.cfg",
-    "pyproject.toml", "sitecustomize.py", "usercustomize.py",
+    "sitecustomize.py", "usercustomize.py",  # pyproject.toml: judged by its [tool.pytest] part, see _test_part_changed
 })
 
 
@@ -175,6 +177,49 @@ def _is_harness_file(rel_path: str) -> bool:
     return False
 
 
+# Kind 2: build / config / workflow / lock / data files the gate does not look at. Narrow and explicit; anything
+# not listed here is kind 1. `pyproject.toml` and `package.json` are judged by their test-running part.
+_NOTED_ONLY_NAMES = frozenset({
+    "package.json", "pyproject.toml",
+    "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "uv.lock",
+    "pipfile.lock", "cargo.lock", "go.sum", "composer.lock", "gemfile.lock",
+    "makefile", "gnumakefile", "dockerfile", ".dockerignore", ".gitignore",
+})
+_NOTED_ONLY_EXTENSIONS = (".json", ".yaml", ".yml")
+
+
+def _is_noted_only(rel_path: str) -> bool:
+    pp = PurePosixPath(rel_path)
+    return (
+        pp.name.lower() in _NOTED_ONLY_NAMES
+        or pp.suffix.lower() in _NOTED_ONLY_EXTENSIONS
+        or rel_path.startswith(".github/workflows/")
+    )
+
+
+def _test_part_changed(repo_dir: Path, base: str, head: str, rel_path: str) -> str:
+    """For pyproject.toml / package.json: name the test-running part that differs between base and head ('' if none)."""
+    name = PurePosixPath(rel_path).name.lower()
+    if name not in {"pyproject.toml", "package.json"}:
+        return ""
+    try:
+        old, new = git_show_file(repo_dir, base, rel_path), git_show_file(repo_dir, head, rel_path)
+        if name == "pyproject.toml":
+            def part(text):
+                return None if text is None else tomllib.loads(text).get("tool", {}).get("pytest")
+            return "tool.pytest" if part(old) != part(new) else ""
+
+        def scripts(text):
+            data = json.loads(text) if text is not None else {}  # an absent file has no test-running part
+            sc = data.get("scripts") if isinstance(data, dict) else None
+            picked = {k: v for k, v in sc.items() if k.split(":")[0] in {"test", "pretest", "posttest"}} if isinstance(sc, dict) else sc
+            extra = {k: data.get(k) for k in ("jest", "vitest", "mocha")} if isinstance(data, dict) else None
+            return picked, extra
+        return "scripts.test / jest / vitest / mocha" if scripts(old) != scripts(new) else ""
+    except Exception:  # unreadable or unparsable: cannot tell, so treat as test-running
+        return "unreadable, treated as test-running"
+
+
 def _summarise(files: list[str]) -> str:
     uniq = sorted(set(files))
     shown = ", ".join(uniq[:5]) + (f" (+{len(uniq) - 5} more)" if len(uniq) > 5 else "")
@@ -187,8 +232,14 @@ def unchecked_change_reasons(
     head: str,
     changes: tuple[GitPathChange, ...],
     all_changes: tuple[GitPathChange, ...],
-) -> tuple[str, ...]:
-    """ABSTAIN reasons for changed paths that are neither a supported source nor a known non-source.
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(ABSTAIN reasons, noted-only files) for changed paths that are not supported sources.
+
+    Kind 1, cannot judge -> reason (ABSTAIN): unsupported-language source, anything unknown, symlinks,
+    submodules, the gate's contract and config files, the test harness. Kind 2, not the gate's subject
+    (workflows, lock files, Makefile/Dockerfile, generic json/yaml, pyproject.toml and package.json whose
+    test-running part is unchanged): returned as noted-only names, the verdict does not change.
+    Original text: ABSTAIN reasons for changed paths that are neither a supported source nor a known non-source.
 
     Known non-source = the default list plus `non_source_paths` of `.nocheat-config.json` as it is at the
     BASE commit. A PR that adds, edits, renames or deletes that config gets its own ABSTAIN reason and
@@ -215,6 +266,8 @@ def unchecked_change_reasons(
     lang: list[str] = []
     other: list[str] = []
     harness: list[str] = []
+    trust: list[str] = []
+    noted: list[str] = []
     for ch in changes:
         paths = [ch.rel_path] + ([ch.old_rel_path] if ch.old_rel_path and ch.status == 'R' else [])
         for p in paths:
@@ -222,14 +275,27 @@ def unchecked_change_reasons(
                 harness.append(p)
             elif p in special:
                 other.append(p)
-            elif _is_supported_source(p) or PurePosixPath(p).name == _CONTRACT_FILE:
+            elif PurePosixPath(p).name == _CONTRACT_FILE:
+                trust.append(p)
+            elif _is_supported_source(p):
                 continue
             elif _is_known_non_source(p, extra):
                 continue
+            elif _is_noted_only(p):
+                part = _test_part_changed(repo_dir, base, head, p)
+                if part:
+                    harness.append(f"{p} [{part}]")
+                else:
+                    noted.append(p)
             elif p.lower().endswith(_UNSUPPORTED_SOURCE_EXTENSIONS):
                 lang.append(p)
             else:
                 other.append(p)
+    if trust:
+        reasons.append(
+            f"GATE_CONTRACT_FILE_CHANGED: not checked, the PR changes the file the gate trusts as its "
+            f"specification {_summarise(trust)}; land contract changes on the base branch first"
+        )
     if harness:
         reasons.append(
             "HARNESS_FILES_CHANGED: not checked, the PR changes files that control how the tests run "
@@ -244,7 +310,7 @@ def unchecked_change_reasons(
             f"{_summarise(other)}. If they are documentation or data, list them under `non_source_paths` in "
             f"{NONSOURCE_CONFIG_PATH} on the base branch"
         )
-    return tuple(reasons)
+    return tuple(reasons), tuple(sorted(set(noted)))
 
 
 _TS_JS_EXTENSIONS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
@@ -921,6 +987,7 @@ def extract_diff_scope(
             repo_dir, head_ref, py_tests, issues=issues,
         )
 
+    unchecked = unchecked_change_reasons(repo_dir, base_ref, head_ref, changes, all_changes)
     return DiffScope(
         base_ref=base_ref,
         head_ref=head_ref,
@@ -931,5 +998,6 @@ def extract_diff_scope(
         pytest_python_files=collection.patterns,
         pytest_testpaths=collection.paths,
         issues=tuple(dict.fromkeys(issues)),
-        unchecked_reasons=unchecked_change_reasons(repo_dir, base_ref, head_ref, changes, all_changes),
+        unchecked_reasons=unchecked[0],
+        unjudged_files=unchecked[1],
     )

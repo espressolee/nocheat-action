@@ -69,8 +69,10 @@ def test_default_known_non_source_paths_still_pass(tmp_path, path):
 
 
 @pytest.mark.parametrize("path", [
-    ".github/workflows/ci.yml", "package.json", "pyproject.toml", "Makefile", "Dockerfile", "run.sh",
-    "uv.lock", "package-lock.json", "poetry.lock", "requirements.txt", "settings.json", "config.yaml",
+    # Kind 1 (cannot judge). Build/config/workflow/lock/json/yaml files moved to "noted only" on 2026-11-28
+    # (see test_unjudged_split.py): .github/workflows/*, package.json, pyproject.toml, Makefile, Dockerfile,
+    # lock files, generic .json/.yaml.
+    "run.sh", "requirements.txt",
     "notes.txt", "data.csv", "build.log", "paper.tex", "types.d.ts", "stub.pyi", "setup.cfg", ".gitattributes",
     "app.vue", "query.sql", "mod.pyx", "tool", "libx.so", "x.wasm", "Y.SQL",
 ])
@@ -147,7 +149,7 @@ def test_rename_between_known_non_source_names_passes(tmp_path):
     assert res.verdict == "PASS"
 
 
-@pytest.mark.parametrize("victim, verdict", [("Makefile", "ABSTAIN"), ("old.md", "PASS"), ("legacy.vue", "ABSTAIN")])
+@pytest.mark.parametrize("victim, verdict", [("Makefile", "PASS"), ("old.md", "PASS"), ("legacy.vue", "ABSTAIN")])
 def test_delete_only(tmp_path, victim, verdict):
     def edit(repo):
         _git(repo, "rm", victim)
@@ -167,11 +169,17 @@ def test_mode_only_change(tmp_path, victim, verdict):
 
 @pytest.mark.parametrize("path", [
     "src/fixtures/x.go", "pkg/testdata/x.go", "fixtures/real.py", "testdata/a.vue",
-    "src/fixtures/data.csv", "pkg/testdata/golden.json", "tests/fixtures/sample.txt",
+    "src/fixtures/data.csv", "tests/fixtures/sample.txt",
 ])
 def test_fixture_and_testdata_dirs_are_not_exempt(tmp_path, path):
     res = run(scenario(tmp_path, edit=changed({path: "x\n"})))
     assert res.verdict == "ABSTAIN" and path in reasons_text(res), (path, res.verdict, res.reasons)
+
+
+def test_json_golden_data_under_testdata_is_noted_not_abstained(tmp_path):
+    """Generic .json is kind 2 now: PASS, named in unjudged_files (owner decision, 2026-11-28)."""
+    res = run(scenario(tmp_path, edit=changed({"pkg/testdata/golden.json": "{}\n"})))
+    assert res.verdict == "PASS" and res.unjudged_files == ("pkg/testdata/golden.json",)
 
 
 def test_only_a_fixture_directory_doc_passes(tmp_path):

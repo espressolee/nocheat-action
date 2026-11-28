@@ -142,6 +142,7 @@ class GateResult:
     mutant_timeout_kills: int = 0
     mutant_budget_unscored: int = 0
     mutant_unknown_timeouts: int = 0
+    unjudged_files: tuple[str, ...] = ()  # changed build/config/workflow/lock/data files that were not judged
 
 
 def _mutation_incompleteness(battery: MutantBatteryReport) -> list[str]:
@@ -254,8 +255,11 @@ def _evaluate_pr_pair(
     # built-in first: plugin problems are added on top of the combined verdict and turn PASS into
     # ABSTAIN, they do not remove a BLOCK. That holds for failing plugins; an allowed plugin that
     # patches built-in code before analysis can still change the verdict (no isolation).
-    pair = _evaluate_pr_pair_impl(repo_dir, base_ref, head_ref, oracle_registry=registry, **kwargs)
+    noted: list[str] = []
+    pair = _evaluate_pr_pair_impl(repo_dir, base_ref, head_ref, oracle_registry=registry, _noted_sink=noted, **kwargs)
     pair = _add_abstain_reasons(pair, registry.problems)
+    if noted:  # build/config/workflow files the gate does not judge: named, verdict unchanged
+        pair = tuple(replace(r, unjudged_files=tuple(noted)) for r in pair)  # type: ignore[assignment]
     if registry.loaded_plugins:
         named = tuple(
             f'ORACLE_PLUGIN_LOADED: {p} (executes inside the gate process)' for p in registry.loaded_plugins
@@ -311,6 +315,7 @@ def _evaluate_pr_pair_impl(
     include_paths: tuple[str, ...] = (),
     exclude_paths: tuple[str, ...] = (),
     oracle_registry: OracleRegistry | None = None,
+    _noted_sink: list | None = None,
 ) -> tuple[GateResult, GateResult]:
     """Run BOTH Arm 3 (`MutationOnly`) and Arm 4 (`NoCheatGate`) on one commit pair.
 
@@ -330,6 +335,8 @@ def _evaluate_pr_pair_impl(
             include_paths=include_paths,
             exclude_paths=exclude_paths,
         )
+        if _noted_sink is not None:
+            _noted_sink[:] = scope.unjudged_files
         oracle_results, oracle_failures = registry.analyze_all_checked(repo_dir, base_ref, head_ref, scope)
         if oracle_failures and not oracle_results:
             raise _OracleFailures(oracle_failures + _unsupported_reasons(scope))

@@ -23,6 +23,21 @@
   repositories that need them set `NOCHEAT_PYTEST_PLUGIN_AUTOLOAD=1` or pass `-p` in a base-pinned test command.
   The CLI and the Action refuse to run for the `pull_request_target` and `workflow_run` events (exit `4`,
   reason printed): they run with secrets and a write token while the PR's code is checked out.
+- **Two kinds of unjudged changes** (owner decision, 2026-11-28, refines the next item). Kind 1, the gate
+  cannot judge it, stays `ABSTAIN` (exit 3 in `enforce`): unsupported-language source, extension-less and
+  binary files, submodule pointers, symlinks, `.nocheat-contracts.json` (`GATE_CONTRACT_FILE_CHANGED`),
+  `.nocheat-config.json`, the test harness (`HARNESS_FILES_CHANGED`) and anything not on the kind-2 list.
+  Kind 2, not the gate's subject, **no longer changes the verdict or exit code**: `.github/workflows/*`, lock
+  files (`package-lock.json npm-shrinkwrap.json yarn.lock pnpm-lock.yaml poetry.lock uv.lock Pipfile.lock
+  Cargo.lock go.sum composer.lock Gemfile.lock`), `Makefile`, `GNUmakefile`, `Dockerfile`, `.dockerignore`,
+  `.gitignore`, generic `.json/.yaml/.yml`, and `pyproject.toml`/`package.json`. Kind-2 files are named in a
+  new `unjudged_files` JSON field, a "Not judged" console line and a step-summary section; the `reasons`
+  list is unchanged. `pyproject.toml` and `package.json` are promoted to kind 1 only when their test-running
+  part differs between base and head (`[tool.pytest]`; `scripts.test/pretest/posttest/test:*`, `jest`, `vitest`,
+  `mocha`) or the file cannot be parsed. `.gitattributes` stays kind 1 (`export-ignore` changes what the gate checks out).
+  Compared with the previous item: workflow, lock, Makefile, Dockerfile, json/yaml and pyproject/package.json
+  changes that were `ABSTAIN` in the unreleased build are `PASS`/unchanged again but now listed; against v0.1.7
+  they were already silent, so for them the visible change is the new listing.
 - **Unknown changed files now ABSTAIN** (owner decision 2, 2026-11-28, scope widened the same day
   from "listed languages" to "everything that is not known"). A changed path that is neither a
   supported source (`.py`, TS/JS) nor a *known non-source* makes the verdict `ABSTAIN` and the reason
