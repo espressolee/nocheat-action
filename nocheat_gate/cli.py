@@ -45,7 +45,7 @@ _ABSTAIN_ACTIONS = {
     'ORACLE_ANALYSIS_FAILED': 'An oracle failed while matching or analysing the diff; its files are not checked.',
     'ORACLE_RESULT_LANGUAGE_MISMATCH': 'An oracle returned a result for a language it does not own; the result was dropped.',
     'ORACLE_RUN_FAILED': 'A plugin language pack failed while preparing, discovering or running tests; that language is not judged.',
-    'HARNESS_FILES_CHANGED': 'Land the test-harness change (conftest, pytest/tox/setup config, sitecustomize) in its own reviewed PR first, then re-run on the logic change.',
+    'HARNESS_FILES_CHANGED': 'Land the test-harness change (conftest, pytest/tox/setup config, sitecustomize, .github/workflows) in its own reviewed PR first, then re-run on the logic change.',
     'UNRECOGNIZED_CHANGED_FILES': 'Review the listed files; if they are documentation or data, add them to non_source_paths in .nocheat-config.json on the base branch.',
     'NONSOURCE_CONFIG_CHANGE_REQUIRES_REVIEW': 'Review the non-source list change and land it on the base branch first; the PR\'s own edit is not applied.',
     'NONSOURCE_CONFIG_INVALID': 'Fix .nocheat-config.json on the base branch (non_source_paths must be a list of non-empty strings).',

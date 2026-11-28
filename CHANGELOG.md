@@ -4,6 +4,30 @@
 
 ### Behaviour changes: inputs that used to PASS or exit 0 and now do not
 
+- **Owner policy, item 90 (2026-11-29): workflows blocked, stdlib shadowing narrowed, two limits stated.**
+  This item overrides the two items below where they differ.
+  (1) *C6:* a changed, added, renamed or deleted `.github/workflows/*.yml` / `*.yaml` is now kind 1: `ABSTAIN`
+  with `HARNESS_FILES_CHANGED` naming the file, exit `3` in `enforce` (a `BLOCK` in the same PR stays `BLOCK`,
+  exit `2`). It was kind 2 (named in `unjudged_files`, verdict unchanged), which let a PR edit the workflow to
+  set `PYTEST_ADDOPTS`, `abstain-policy: warn` or `mode: observe`. Only the top-level `.github/workflows/`
+  directory is affected; `.github/dependabot.yml`, `docs/workflows/*.yml` and other json/yaml stay kind 2. Land
+  workflow changes in their own PR first.
+  (2) *C1:* module shadowing (`pytest.py`, `hashlib.py`, ... in the checkout, `src/` or `lib/`) is now judged
+  against the standard-library modules a pytest run actually imports (165 names, `_PYTEST_IMPORTED_STDLIB` in
+  `nocheat_gate/diff_scope.py`) instead of all 297 names in `sys.stdlib_module_names` (CPython 3.14). Measured as
+  the union of `sys.modules` after a real `pytest.main` run (158) and the imports written in the `_pytest`,
+  `pytest` and `pluggy` sources (+7 lazy ones); both are reproducible with `tests/measure_pytest_stdlib_imports.py`
+  and `tests/measure_pytest_static_imports.py`. A business file named after a stdlib module pytest never loads
+  (`colorsys.py`, `wave.py`, `sched.py`, ...) is ordinary source again. Still `ABSTAIN`: `pytest`, `_pytest`,
+  `pluggy`, `iniconfig`, `packaging`, `exceptiongroup`, `tomli`, `py`, a root `test.py`, and every module on the
+  measured list. This includes `types.py` and `code.py`: pytest really imports them (`code` through `pdb`), so a
+  repository that has a module of that name still ABSTAINs. The list comes from one Python and one pytest version;
+  a pytest version that imports another stdlib module at run time is not covered until the list is re-measured.
+  (3) *Known limits, stated, not fixed:* the TS/JS `node_modules` copy is made once per run and shared by all
+  mutant runs (a write by one mutant's tests can be seen by the next); and code the PR adds to a production
+  module such as `pkg/__init__.py` can read its own source while the tests run, so a PR can make production code
+  behave differently under the gate than in production.
+
 - **Harness seal: a PR that changes how the tests run now ABSTAINs** (roadmap item 1, owner approved
   2026-11-28). Observed on the released v0.1.7: a weak-test PR is `BLOCK` (2 of 15 mutants killed, exit 2),
   but the same PR plus a new `tests/conftest.py` whose autouse fixture fails unless the source hash equals the

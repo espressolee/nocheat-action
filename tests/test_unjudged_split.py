@@ -26,8 +26,7 @@ def run(repo):
 # ---- kind 2: noted only ----------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("path, content", [
-    (".github/workflows/ci.yml", "name: ci\n"),
-    (".github/workflows/release.yaml", "name: r\n"),
+    # .github/workflows/*.yml|yaml moved to kind 1 on 2026-11-29 (policy item 90 C6, tests/test_policy_item90.py)
     ("pyproject.toml", '[project]\nname = "x"\nversion = "2"\n'),
     ("package.json", '{"name": "x", "version": "2.0.0"}\n'),
     ("package-lock.json", '{"lockfileVersion": 3}\n'),
@@ -54,10 +53,10 @@ def test_every_result_has_the_unjudged_files_field(tmp_path, capsys):
 
 
 def test_console_and_summary_list_noted_files_separately(tmp_path, capsys):
-    repo = scenario(tmp_path, edit=changed({".github/workflows/ci.yml": "name: ci\n", "Makefile": "all:\n"}))
+    repo = scenario(tmp_path, edit=changed({"conf/app.yml": "a: 1\n", "Makefile": "all:\n"}))
     rc = main(["--repo", str(repo), "--base", "main", "--head", "HEAD", "--mode", "enforce"])
     out = capsys.readouterr().out
-    assert rc == 0 and "Not judged" in out and ".github/workflows/ci.yml" in out and "Makefile" in out
+    assert rc == 0 and "Not judged" in out and "conf/app.yml" in out and "Makefile" in out
     md = render_markdown_summary(run(repo), "enforce")
     assert "Not judged" in md and "Makefile" in md
 

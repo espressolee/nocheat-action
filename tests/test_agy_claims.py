@@ -202,9 +202,10 @@ def test_c11_non_yaml_files_under_workflows_are_not_noted_only(tmp_path, path):
     assert res.verdict == "ABSTAIN" and path not in res.unjudged_files, (path, res.verdict, res.reasons)
 
 
-def test_c11_yaml_under_workflows_is_still_noted(tmp_path):
+def test_c11_yaml_under_workflows_is_kind_1_since_policy_item_90(tmp_path):
     res = run(scenario(tmp_path, edit=changed({".github/workflows/ci.yml": "name: ci\n", ".github/workflows/r.yaml": "name: r\n"})))
-    assert res.verdict == "PASS" and set(res.unjudged_files) == {".github/workflows/ci.yml", ".github/workflows/r.yaml"}
+    assert res.verdict == "ABSTAIN" and not res.unjudged_files
+    assert any(r.startswith(H) and ".github/workflows/ci.yml" in r for r in res.reasons), res.reasons
 
 
 def test_c12_the_gate_config_is_not_also_listed_as_noted(tmp_path):

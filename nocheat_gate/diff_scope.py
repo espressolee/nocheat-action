@@ -182,17 +182,42 @@ _JS_TEST_CONFIG_RE = re.compile(
     re.IGNORECASE,
 )
 # Modules a PR could shadow through the PYTHONPATH the gate gives the test process (the checkout, `src/`, `lib/`
-# come BEFORE the standard library and site-packages): the standard library (except the `test` package, which a
-# `test/` test directory legitimately resembles) and pytest's own runtime.
-_SHADOWABLE_MODULES = (frozenset(sys.stdlib_module_names) - {"test"}) | frozenset(
+# come BEFORE the standard library and site-packages). Policy item 90 (C1): not the whole standard library but the
+# standard-library modules a pytest run actually imports (a business file named `colorsys.py` or `cgi.py` is not
+# harness). The list is the union of two measurements on CPython 3.14 + pytest 9.1.1, both reproducible from
+# tests/measure_pytest_stdlib_imports.py (sys.modules after a real pytest.main run, 158 top-level names) and
+# tests/measure_pytest_static_imports.py (import statements in _pytest/pytest/pluggy sources, adds 7 lazy ones:
+# doctest, hashlib, pickle, pkgutil, tomllib, tracemalloc, urllib). The `test` package stays excluded (a `test/`
+# test directory legitimately resembles it). Names a given Python does not have are harmless.
+_PYTEST_IMPORTED_STDLIB = frozenset("""
+__future__ _abc _ast _asyncio _bisect _bz2 _codecs _collections _collections_abc _colorize _contextvars _csv
+_datetime _decimal _elementtree _frozen_importlib _frozen_importlib_external _functools _heapq _imp _interpreters
+_io _json _locale _lzma _opcode _opcode_metadata _operator _posixsubprocess _py_warnings _pyrepl _queue _random
+_signal _sitebuiltins _socket _sre _ssl _stat _string _struct _thread _tokenize _types _typing _uuid _warnings
+_weakref _weakrefset _zstd abc annotationlib argparse array ast asyncio atexit base64 bdb binascii bisect builtins
+bz2 cmd code codecs codeop collections compression concurrent contextlib contextvars copy copyreg csv dataclasses
+datetime decimal difflib dis doctest email encodings enum errno faulthandler fcntl fnmatch functools gc genericpath
+getpass gettext glob grp hashlib heapq importlib inspect io ipaddress itertools json keyword linecache locale
+logging lzma marshal math ntpath numbers opcode operator os pathlib pdb pickle pkgutil platform posix posixpath
+pprint pwd pyexpat queue random re readline reprlib select selectors shlex shutil signal site socket ssl stat
+string struct subprocess sys tempfile termios textwrap threading time token tokenize tomllib traceback
+tracemalloc types typing unicodedata unittest urllib uuid warnings weakref xml zipfile zipimport zlib
+""".split())
+_SHADOWABLE_MODULES = (_PYTEST_IMPORTED_STDLIB - {"test"}) | frozenset(
     {"pytest", "_pytest", "pluggy", "iniconfig", "packaging", "exceptiongroup", "tomli", "py"}
 )
+
+
+def _is_workflow_file(rel_path: str) -> bool:
+    return rel_path.lower().startswith(".github/workflows/") and PurePosixPath(rel_path).suffix.lower() in (".yml", ".yaml")
 
 
 def _is_harness_file(rel_path: str, testpaths: tuple[str, ...] = ()) -> bool:
     pp = PurePosixPath(rel_path)
     name = pp.name.lower()
     if name in _HARNESS_NAMES or name.endswith(".pth") or _JS_TEST_CONFIG_RE.fullmatch(pp.name):
+        return True
+    if _is_workflow_file(rel_path):  # policy item 90 (C6): a PR can weaken PYTEST_ADDOPTS / abstain-policy / mode here
         return True
     if rel_path.lower() == "test.py":  # a root test.py switches the runner from pytest to the script runner
         return True
@@ -226,8 +251,7 @@ def _is_noted_only(rel_path: str) -> bool:
     return (
         pp.name.lower() in _NOTED_ONLY_NAMES
         or pp.suffix.lower() in _NOTED_ONLY_EXTENSIONS
-        or (rel_path.startswith(".github/workflows/") and pp.suffix.lower() in (".yml", ".yaml"))
-    )
+    )  # workflows are kind 1 now (_is_workflow_file), checked as harness before this is reached
 
 
 # package.json keys, besides scripts.test*, that change how JS tests are compiled, resolved or configured.
@@ -276,8 +300,8 @@ def unchecked_change_reasons(
     """(ABSTAIN reasons, noted-only files) for changed paths that are not supported sources.
 
     Kind 1, cannot judge -> reason (ABSTAIN): unsupported-language source, anything unknown, symlinks,
-    submodules, the gate's contract and config files, the test harness. Kind 2, not the gate's subject
-    (workflows, lock files, Makefile/Dockerfile, generic json/yaml, pyproject.toml and package.json whose
+    submodules, the gate's contract and config files, the test harness (including `.github/workflows/*.yml|yaml`,
+    policy item 90 C6). Kind 2, not the gate's subject (lock files, Makefile/Dockerfile, generic json/yaml, pyproject.toml and package.json whose
     test-running part is unchanged): returned as noted-only names, the verdict does not change.
     Original text: ABSTAIN reasons for changed paths that are neither a supported source nor a known non-source.
 
@@ -353,7 +377,8 @@ def unchecked_change_reasons(
         reasons.append(
             "HARNESS_FILES_CHANGED: not checked, the PR changes files that control how the tests run "
             f"(conftest, pytest/tox/setup config, the test part of pyproject.toml/package.json, JS test configs, "
-            f"sitecustomize, .pth, test-package __init__, a root test.py, modules that shadow pytest or the standard library) "
+            f"sitecustomize, .pth, test-package __init__, a root test.py, .github/workflows/*.yml, modules that shadow "
+            f"pytest or the standard modules pytest imports) "
             f"{_summarise(harness)}; mutants cannot be judged against a harness the PR itself rewrote"
         )
     if lang:
