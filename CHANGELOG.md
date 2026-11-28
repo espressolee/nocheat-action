@@ -24,3 +24,13 @@
   | enforce | unset (default) | 0 | **3** (was 0) | 2 | 1 |
   | enforce | `fail` | 0 | 3 | 2 | 1 |
   | enforce | `warn` | 0 | 0 | 2 | 1 |
+
+### Other changes
+
+- **Host `node_modules` is mounted as an isolated copy, not a shared writable symlink** (owner
+  decision 4, 2026-11-28). A test runner's writes under `node_modules` (for example `.vite` caches)
+  used to land in the host directory and carry over to later runs. They now stay inside the run
+  (copy-on-write clone on macOS APFS and reflink-capable Linux file systems, full copy otherwise,
+  so a TS/JS run on other file systems can be slower and use more disk). If the copy fails, no
+  mount is made and the runner is reported unavailable (`ABSTAIN`). This is a behaviour change only
+  for TS/JS runs; no result that was PASS or BLOCK changes by itself.

@@ -385,10 +385,9 @@ def _ephemeral_local_snapshot_repo(
         # Preserve host node_modules visibility for TS/JS packs without tracking it in Git
         host_nm = resolved / "node_modules"
         if host_nm.is_dir() and not (tmp_repo / "node_modules").exists():
-            try:
-                os.symlink(host_nm, tmp_repo / "node_modules")
-            except OSError:
-                pass
+            from .runner import mount_node_modules
+
+            mount_node_modules(host_nm, tmp_repo / "node_modules")
         yield tmp_repo, base_oid, "HEAD"
 
 

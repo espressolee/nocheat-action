@@ -248,10 +248,37 @@ def _find_ts_js_targets(
     return sorted(dict.fromkeys(targets))
 
 
+def mount_node_modules(src: Path, dst: Path) -> bool:
+    """Give a run its own copy of a host `node_modules` (copy-on-write clone where supported).
+
+    The mount used to be a symlink, so anything a test runner wrote under it (caches, `.vite`)
+    landed in the host directory and was visible to every later run. A copy keeps writes inside
+    the run. Returns False, leaving nothing at `dst`, when the copy fails: the test runner is then
+    simply unavailable and the gate abstains instead of running against a shared directory.
+    """
+    try:
+        src = Path(src).resolve()
+        cloned = False
+        if sys.platform == "darwin":
+            cloned = subprocess.run(["cp", "-cPR", str(src), str(dst)], capture_output=True, check=False).returncode == 0
+        elif sys.platform.startswith("linux"):
+            cloned = subprocess.run(
+                ["cp", "-a", "--reflink=auto", str(src), str(dst)], capture_output=True, check=False
+            ).returncode == 0
+        if not (cloned and dst.is_dir()):
+            if dst.exists() or dst.is_symlink():
+                shutil.rmtree(dst, ignore_errors=True)
+            shutil.copytree(src, dst, symlinks=True)
+        return dst.is_dir() and not dst.is_symlink()
+    except Exception:
+        shutil.rmtree(dst, ignore_errors=True)
+        return False
+
+
 def _ensure_vitest_node_modules(worktree: Path) -> None:
     nm = worktree / "node_modules"
-    if not nm.exists() and _SHARED_NODE_MODULES.exists():
-        os.symlink(_SHARED_NODE_MODULES, nm)
+    if not nm.exists() and not nm.is_symlink() and _SHARED_NODE_MODULES.exists():
+        mount_node_modules(_SHARED_NODE_MODULES, nm)
 
 
 def prepare_ts_js_workspace(
@@ -259,7 +286,8 @@ def prepare_ts_js_workspace(
     worktree: Path,
     changed_rel_paths: tuple[str, ...] = (),
 ) -> None:
-    """Mount host `.gitignore`d `node_modules` read-only via symlink into isolated `git archive` checkout.
+    """Mount host `.gitignore`d `node_modules` into the isolated `git archive` checkout as an isolated copy
+    (see `mount_node_modules`): a run can read it but nothing it writes reaches the host or other runs.
 
     Fixes dead Jest/Vitest runner detection when `node_modules` is excluded from Git trees while
     keeping source files strictly isolated inside `worktree`.
@@ -272,12 +300,8 @@ def prepare_ts_js_workspace(
         for anc in list(resolved_host.parents)[:2]:
             candidates.append(anc / "node_modules")
         for cand in candidates:
-            if cand.is_dir():
-                try:
-                    os.symlink(cand, wt_nm)
-                    break
-                except OSError:
-                    pass
+            if cand.is_dir() and mount_node_modules(cand, wt_nm):
+                break
 
     # Also symlink package-local `node_modules` for monorepo subpackages (e.g. pnpm workspaces)
     seen_dirs: set[Path] = set()
@@ -291,10 +315,7 @@ def prepare_ts_js_workspace(
             wt_sub_dir = worktree / parent
             wt_sub_nm = wt_sub_dir / "node_modules"
             if host_sub_nm.is_dir() and wt_sub_dir.is_dir() and not wt_sub_nm.exists() and not wt_sub_nm.is_symlink():
-                try:
-                    os.symlink(host_sub_nm, wt_sub_nm)
-                except OSError:
-                    pass
+                mount_node_modules(host_sub_nm, wt_sub_nm)
 
     # Scan depth-1 and depth-2 workspace subpackages (e.g. library/node_modules, packages/*/node_modules)
     for depth_pat in ("*/node_modules", "*/*/node_modules"):
@@ -305,10 +326,7 @@ def prepare_ts_js_workspace(
             wt_sub_dir = worktree / rel_parent
             wt_sub_nm = wt_sub_dir / "node_modules"
             if wt_sub_dir.is_dir() and not wt_sub_nm.exists() and not wt_sub_nm.is_symlink():
-                try:
-                    os.symlink(host_sub_nm, wt_sub_nm)
-                except OSError:
-                    pass
+                mount_node_modules(host_sub_nm, wt_sub_nm)
 
 
 def discover_python_plan(
