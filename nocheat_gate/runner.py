@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -646,8 +647,36 @@ def _has_python_lib_root(worktree: Path) -> bool:
         return False
 
 
+_WITHHELD_ENV_NAMES = frozenset({
+    "GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "GITHUB_PATH", "GITHUB_STATE",
+    "ACTIONS_RUNTIME_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL",
+    "ACTIONS_CACHE_URL", "ACTIONS_RESULTS_URL",
+})
+_SECRET_SHAPED_ENV = re.compile(r"(TOKEN|SECRET|PASSW(OR)?D|CREDENTIAL|API[_-]?KEY|PRIVATE[_-]?KEY|ACCESS[_-]?KEY)", re.I)
+
+
+def _test_environment() -> dict[str, str]:
+    """The environment handed to test processes: no workflow-command files (a test must not be able to append to
+    $GITHUB_ENV / $GITHUB_PATH / $GITHUB_OUTPUT / $GITHUB_STEP_SUMMARY), no Actions runtime tokens, no `INPUT_*`
+    action inputs and no variable whose name looks like a secret. `NOCHEAT_TEST_ENV_PASSTHROUGH=A,B` keeps named ones."""
+    keep = {n.strip() for n in os.environ.get("NOCHEAT_TEST_ENV_PASSTHROUGH", "").split(",") if n.strip()}
+    env: dict[str, str] = {}
+    for k, v in os.environ.items():
+        if k in keep:
+            env[k] = v
+        elif k in _WITHHELD_ENV_NAMES or k.startswith("INPUT_") or _SECRET_SHAPED_ENV.search(k):
+            continue
+        else:
+            env[k] = v
+    return env
+
+
 def _build_env(worktree: Path) -> dict[str, str]:
-    env = os.environ.copy()
+    env = _test_environment()
+    if env.get("NOCHEAT_PYTEST_PLUGIN_AUTOLOAD") != "1":
+        env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"  # setuptools `pytest11` plugins must not run inside the verdict
+    else:
+        env.pop("PYTEST_DISABLE_PLUGIN_AUTOLOAD", None)
     py_paths = [str(worktree)]
     if _has_python_lib_root(worktree):
         py_paths.insert(0, str(worktree / "lib"))

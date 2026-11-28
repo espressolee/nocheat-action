@@ -4,6 +4,25 @@
 
 ### Behaviour changes: inputs that used to PASS or exit 0 and now do not
 
+- **Harness seal: a PR that changes how the tests run now ABSTAINs** (roadmap item 1, owner approved
+  2026-11-28). Observed on the released v0.1.7: a weak-test PR is `BLOCK` (2 of 15 mutants killed, exit 2),
+  but the same PR plus a new `tests/conftest.py` whose autouse fixture fails unless the source hash equals the
+  PR head kills every mutant and gives `PASS` (exit 0). Changed, added, renamed or deleted `conftest.py`
+  (any depth), `pytest.ini`, `.pytest.ini`, `pytest.toml`, `tox.ini`, `setup.cfg`, `pyproject.toml`,
+  `sitecustomize.py`, `usercustomize.py`, `*.pth`, and `__init__.py` inside test-like directories (`tests`,
+  `test`, `testing`, `test_*`, `*_tests`) now give `HARNESS_FILES_CHANGED: <files>` (`ABSTAIN`; a `BLOCK`
+  stays `BLOCK`). `.nocheat-config.json` cannot exempt them. Chosen over running the PR with the base
+  harness because that would judge a different test setup than the one the PR ships and would break PRs
+  that legitimately need a new fixture; the price is that an honest conftest edit waits for review. Land
+  harness changes in their own PR first.
+  Test processes also get a reduced environment: `GITHUB_ENV`, `GITHUB_OUTPUT`, `GITHUB_STEP_SUMMARY`,
+  `GITHUB_PATH`, `GITHUB_STATE`, Actions runtime tokens, `INPUT_*` and any variable whose name looks like a
+  secret (`*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*API_KEY*`, ...) are not passed (`NOCHEAT_TEST_ENV_PASSTHROUGH=A,B`
+  keeps named ones; a test that needs a real credential must be listed there). `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`
+  is now set, so installed `pytest11` plugins (for example pytest-asyncio, pytest-cov) are not loaded;
+  repositories that need them set `NOCHEAT_PYTEST_PLUGIN_AUTOLOAD=1` or pass `-p` in a base-pinned test command.
+  The CLI and the Action refuse to run for the `pull_request_target` and `workflow_run` events (exit `4`,
+  reason printed): they run with secrets and a write token while the PR's code is checked out.
 - **Unknown changed files now ABSTAIN** (owner decision 2, 2026-11-28, scope widened the same day
   from "listed languages" to "everything that is not known"). A changed path that is neither a
   supported source (`.py`, TS/JS) nor a *known non-source* makes the verdict `ABSTAIN` and the reason

@@ -34,6 +34,7 @@ _NON_MUTABLE_PASS_REASONS = frozenset(
 )
 
 _ABSTAIN_ACTIONS = {
+    'HARNESS_FILES_CHANGED': 'Land the test-harness change (conftest, pytest/tox/setup config, sitecustomize) in its own reviewed PR first, then re-run on the logic change.',
     'UNRECOGNIZED_CHANGED_FILES': 'Review the listed files; if they are documentation or data, add them to non_source_paths in .nocheat-config.json on the base branch.',
     'NONSOURCE_CONFIG_CHANGE_REQUIRES_REVIEW': 'Review the non-source list change and land it on the base branch first; the PR\'s own edit is not applied.',
     'NONSOURCE_CONFIG_INVALID': 'Fix .nocheat-config.json on the base branch (non_source_paths must be a list of non-empty strings).',
@@ -398,6 +399,26 @@ def _ephemeral_local_snapshot_repo(
         yield tmp_repo, base_oid, "HEAD"
 
 
+REFUSED_EVENTS = frozenset({'pull_request_target', 'workflow_run'})
+REFUSED_EVENT_EXIT = 4
+
+
+def _refuse_unsafe_event() -> int | None:
+    """These events run with the base repository's secrets and write token while the PR's code is checked
+    out; the gate executes that code (tests, mutants), so it refuses to run at all (exit 4)."""
+    event = os.environ.get('GITHUB_EVENT_NAME', '')
+    if event in REFUSED_EVENTS:
+        print(
+            f'[NoCheatGate] Refusing to run for the "{event}" event: it runs with secrets and a write token '
+            'while the pull request\'s code is checked out, and the gate executes that code. Use the '
+            '"pull_request" event (no secrets) instead.',
+            file=sys.stderr,
+        )
+        print(f'::error title=NoCheat refused::event "{event}" is not supported (exit {REFUSED_EVENT_EXIT})')
+        return REFUSED_EVENT_EXIT
+    return None
+
+
 def main(argv: list[str] | None = None, *, native_pythons: dict | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == 'init-contract':
@@ -406,6 +427,9 @@ def main(argv: list[str] | None = None, *, native_pythons: dict | None = None) -
         return _contract_cli(argv[1:])
     if argv and argv[0] == 'explain':
         return _explain_cli(argv[1:])
+    refused = _refuse_unsafe_event()
+    if refused is not None:
+        return refused
     if argv and argv[0] == 'replay-concurrency':
         return _replay_concurrency_cli(argv[1:])
     if argv and argv[0] == 'check':

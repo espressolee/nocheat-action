@@ -155,6 +155,26 @@ def _special_mode_paths(repo_dir: Path, base: str, head: str) -> frozenset[str]:
     return frozenset(special)
 
 
+# Files that control HOW the tests run. A PR that changes one of them can make every mutant fail (or the
+# baseline pass) regardless of the code under test, so the gate cannot judge such a PR: ABSTAIN naming the
+# file. Not exemptible by `.nocheat-config.json`. `__init__.py` counts only inside test-like directories.
+_HARNESS_NAMES = frozenset({
+    "conftest.py", "pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml", "tox.ini", "setup.cfg",
+    "pyproject.toml", "sitecustomize.py", "usercustomize.py",
+})
+
+
+def _is_harness_file(rel_path: str) -> bool:
+    pp = PurePosixPath(rel_path)
+    name = pp.name.lower()
+    if name in _HARNESS_NAMES or name.endswith(".pth"):
+        return True
+    if name == "__init__.py":
+        return any(part.lower() in {"tests", "test", "testing"} or part.lower().startswith("test_")
+                   or part.lower().endswith("_tests") for part in pp.parts[:-1])
+    return False
+
+
 def _summarise(files: list[str]) -> str:
     uniq = sorted(set(files))
     shown = ", ".join(uniq[:5]) + (f" (+{len(uniq) - 5} more)" if len(uniq) > 5 else "")
@@ -194,10 +214,13 @@ def unchecked_change_reasons(
     special = _special_mode_paths(repo_dir, base, head)
     lang: list[str] = []
     other: list[str] = []
+    harness: list[str] = []
     for ch in changes:
         paths = [ch.rel_path] + ([ch.old_rel_path] if ch.old_rel_path and ch.status == 'R' else [])
         for p in paths:
-            if p in special:
+            if _is_harness_file(p):
+                harness.append(p)
+            elif p in special:
                 other.append(p)
             elif _is_supported_source(p) or PurePosixPath(p).name == _CONTRACT_FILE:
                 continue
@@ -207,6 +230,12 @@ def unchecked_change_reasons(
                 lang.append(p)
             else:
                 other.append(p)
+    if harness:
+        reasons.append(
+            "HARNESS_FILES_CHANGED: not checked, the PR changes files that control how the tests run "
+            f"(conftest, pytest/tox/setup config, pyproject, sitecustomize, .pth, test-package __init__) "
+            f"{_summarise(harness)}; mutants cannot be judged against a harness the PR itself rewrote"
+        )
     if lang:
         reasons.append(f"UNSUPPORTED_LANGUAGE_SOURCE_CHANGES: not checked, no oracle for {_summarise(lang)}")
     if other:
