@@ -4,6 +4,10 @@
 
 ### Behaviour changes: inputs that used to PASS or exit 0 and now do not
 
+- **Linux CI finding (`ubuntu-latest` run 46261565986 on 691d509d1944): `_blake2`, `_hashlib`, `_sha2` and `_sha512` are now harness-shadowable.**
+  Linux `actions/setup-python` CPython builds load these `hashlib` C extensions from lib-dynload, so a pytest run imports
+  them from `sys.path` (macOS builds link them in); a business file with one of these names in a test directory is now harness.
+
 - **REVIEW_AGY_CC4F648 (2026-11-29) Must-Fix #1, reproduced first (`tests/test_review_agy_final.py::test_r2_*`).**
   The test-directory harness rule no longer depends on the directory's name. A directory that holds a pytest test
   file (or `conftest.py`) at the base or the head counts as a test directory: the first directory above the file

@@ -191,14 +191,17 @@ _JS_TEST_CONFIG_RE = re.compile(
 # calendar/html/quopri/rlcompleter); (2) tests/measure_pytest_static_imports.py (import statements in
 # _pytest/pytest/pluggy sources, adds 7 lazy ones: doctest, hashlib, pickle, pkgutil, tomllib, tracemalloc, urllib);
 # (3) Windows-only modules not measurable here, from the sources: ctypes (colorama), msvcrt, winreg, nt, _winapi,
-# _overlapped (asyncio windows_events, mimetypes). `runpy` is frozen in release builds (found before sys.path) but not
+# _overlapped (asyncio windows_events, mimetypes); (4) the `hashlib` C extensions that Linux `actions/setup-python`
+# CPython builds load from lib-dynload (a `path` import, so shadowable) but macOS builds link in: `_hashlib`, `_blake2`,
+# `_sha2` (3.12+), `_sha512` (3.11), observed by the `ubuntu-latest` CI run 46261565986 on 691d509d1944. `_md5`, `_sha1`,
+# `_sha256`, `_sha3` were not reported there and stay out. `runpy` is frozen in release builds (found before sys.path) but not
 # with `-X frozen_modules=off`. The `test` package stays excluded (a `test/` test directory legitimately resembles
 # it). Names a given Python does not have are harmless.
 _PYTEST_IMPORTED_STDLIB = frozenset("""
-__future__ _abc _ast _asyncio _bisect _bz2 _codecs _collections _collections_abc _colorize _contextvars _csv
-_datetime _decimal _elementtree _frozen_importlib _frozen_importlib_external _functools _heapq _imp _interpreters
+__future__ _abc _ast _asyncio _bisect _blake2 _bz2 _codecs _collections _collections_abc _colorize _contextvars _csv
+_datetime _decimal _elementtree _frozen_importlib _frozen_importlib_external _functools _hashlib _heapq _imp _interpreters
 _io _json _locale _lzma _opcode _opcode_metadata _operator _posixsubprocess _py_warnings _pyrepl _queue _random
-_signal _sitebuiltins _socket _sre _ssl _stat _string _struct _thread _tokenize _types _typing _uuid _warnings
+_sha2 _sha512 _signal _sitebuiltins _socket _sre _ssl _stat _string _struct _thread _tokenize _types _typing _uuid _warnings
 _weakref _weakrefset _zstd abc annotationlib argparse array ast asyncio atexit base64 bdb binascii bisect builtins
 bz2 cmd code codecs codeop collections compression concurrent contextlib contextvars copy copyreg csv dataclasses
 datetime decimal difflib dis doctest email encodings enum errno faulthandler fcntl fnmatch functools gc genericpath

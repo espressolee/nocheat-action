@@ -121,7 +121,14 @@ _ONLY_ON_SOME_SUPPORTED_VERSIONS = frozenset({
     "annotationlib", "compression", "_zstd", "_py_warnings", "_types",  # 3.14
     "_colorize", "_interpreters", "_opcode_metadata", "_pyrepl",  # 3.13+
     "_compression",  # 3.11-3.13 (3.14: compression._common)
+    "_sha2",  # 3.12+ (3.11: _sha256 and _sha512)
+    "_sha512",  # 3.11 only
 })
+
+
+def test_c1_linux_hashlib_extensions_are_shadowable():
+    # `ubuntu-latest` CI run 46261565986 (691d509d1944): Linux toolcache CPython loads these from lib-dynload.
+    assert {"_blake2", "_hashlib", "_sha2", "_sha512"} <= _SHADOWABLE_MODULES
 
 
 def test_c1_the_list_is_a_strict_subset_of_the_stdlib_and_keeps_the_core():
