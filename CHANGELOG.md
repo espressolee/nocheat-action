@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (v0.1.8 candidate; no version bump, no tag: the release is the owner's call)
+## v0.1.8 (2026-11-30)
 
 ### Behaviour changes: inputs that used to PASS or exit 0 and now do not
 
