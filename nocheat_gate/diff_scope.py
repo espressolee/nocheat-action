@@ -253,8 +253,39 @@ def _testpath_relation(dir_parts: tuple[str, ...], testpaths: tuple[str, ...]) -
     return found
 
 
+def _test_dirs_of(files, patterns: tuple[str, ...]) -> tuple[frozenset[str], frozenset[str]]:
+    """(sys.path dirs, package dirs) of the pytest test files (and conftest.py) among `files`, one revision's tree.
+
+    pytest's default `prepend` import mode inserts the first directory above a test file that has no __init__.py
+    at the front of sys.path, and runs the __init__.py of the test file's own package while collecting it, whatever
+    the directories are called (REVIEW_AGY_CC4F648 Must-Fix #1: `a/test_ok.py` + `a/billing.py` or `a/__init__.py`).
+    The sys.path dir is left out when it is the repository root or a top-level `src`/`lib` (their modules are the
+    production modules, already on the gate's PYTHONPATH); the package dir is only the test file's own directory, so
+    a production package above an in-package test directory (`pkg/` above `pkg/tests/`) stays production."""
+    inits = {PurePosixPath(f).parent.as_posix() for f in files if PurePosixPath(f).name == "__init__.py"}
+    path_dirs: set[str] = set()
+    package_dirs: set[str] = set()
+    for f in files:
+        pp = PurePosixPath(f)
+        if not (pp.name == "conftest.py" or matches_pytest_file(f, patterns)):
+            continue
+        own = pp.parent
+        if own.as_posix() == ".":
+            continue
+        top = own
+        while top.as_posix() != "." and top.as_posix() in inits:
+            top = top.parent
+        if top != own:
+            package_dirs.add(own.as_posix())
+        if top.as_posix() != "." and not (len(top.parts) == 1 and top.parts[0].lower() in {"src", "lib"}):
+            path_dirs.add(top.as_posix())
+    return frozenset(path_dirs), frozenset(package_dirs)
+
+
 def _is_harness_file(rel_path: str, testpaths: tuple[str, ...] = (),
-                     production_modules: frozenset[str] = frozenset()) -> bool:
+                     production_modules: frozenset[str] = frozenset(),
+                     test_dirs: frozenset[str] = frozenset(),
+                     package_dirs: frozenset[str] = frozenset()) -> bool:
     pp = PurePosixPath(rel_path)
     name = pp.name.lower()
     if name in _HARNESS_NAMES or name.endswith(".pth") or _JS_TEST_CONFIG_RE.fullmatch(pp.name):
@@ -270,10 +301,13 @@ def _is_harness_file(rel_path: str, testpaths: tuple[str, ...] = (),
         return True  # e.g. pytest.py, pluggy.py, hashlib.py
     if len(importable) == 2 and importable[1] == "__init__.py" and importable[0] in _SHADOWABLE_MODULES:
         return True  # e.g. _pytest/__init__.py
-    relation = _testpath_relation(tuple(p.lower() for p in parts[:-1]), testpaths)
-    in_test_dir = any(_is_test_dir_name(p) for p in parts[:-1]) or relation == "inside"
+    dir_low = tuple(p.lower() for p in parts[:-1])
+    relation = _testpath_relation(dir_low, testpaths)
+    # test_dirs / package_dirs: from _test_dirs_of (directories that really hold test files, REVIEW_AGY_CC4F648 #1)
+    in_found_dir = any(dir_low[:len(d)] == d for d in (PurePosixPath(t.lower()).parts for t in test_dirs))
+    in_test_dir = any(_is_test_dir_name(p) for p in parts[:-1]) or relation == "inside" or in_found_dir
     if name == "__init__.py":
-        return in_test_dir or relation == "parent"
+        return in_test_dir or relation == "parent" or "/".join(dir_low) in {d.lower() for d in package_dirs}
     if in_test_dir and name.endswith(".py") and pp.name[:-3] in (_SHADOWABLE_MODULES | production_modules):
         # pytest's default `prepend` import mode puts a test directory without __init__.py first on sys.path, so
         # tests/billing.py replaces the root billing.py and tests/hashlib.py the stdlib one (REVIEW_AGY_FINAL #5b)
@@ -360,6 +394,7 @@ def unchecked_change_reasons(
     changes: tuple[GitPathChange, ...],
     all_changes: tuple[GitPathChange, ...],
     testpaths: tuple[str, ...] = (),
+    python_files: tuple[str, ...] | None = None,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """(ABSTAIN reasons, noted-only files) for changed paths that are not supported sources.
 
@@ -403,9 +438,19 @@ def unchecked_change_reasons(
     # --exclude only narrow what is analysed, they never hide a file that still runs.
     harness_seen: set[str] = set()
     production = _top_level_modules(repo_dir, (base, head))
+    test_dirs: frozenset[str] = frozenset()
+    package_dirs: frozenset[str] = frozenset()
+    for rev in (base, head):  # each revision's own tree: whether a directory has an __init__.py differs between them
+        try:
+            raw = _run_git(repo_dir, ["ls-tree", "-r", "-z", "--name-only", rev])
+        except GitInputError:
+            continue
+        found = _test_dirs_of([e.decode("utf-8", "replace") for e in raw.split(b"\0") if e],
+                              python_files if python_files is not None else _DEFAULT_PYTEST_FILES)
+        test_dirs, package_dirs = test_dirs | found[0], package_dirs | found[1]
     for ch in all_changes:
         for p in paths_of(ch):
-            if _is_harness_file(p, testpaths, production):
+            if _is_harness_file(p, testpaths, production, test_dirs, package_dirs):
                 harness.append(p)
                 harness_seen.add(p)
             elif PurePosixPath(p).name.lower() in {"pyproject.toml", "package.json"}:
@@ -444,7 +489,7 @@ def unchecked_change_reasons(
             f"(conftest, pytest/tox/setup config, the test part of pyproject.toml/package.json, JS test configs, "
             f"sitecustomize, .pth, test-package __init__ and its testpaths parents, a root test.py, "
             f".github/workflows/*.yml, local action.yml, modules that shadow pytest, its dependencies, the standard "
-            f"modules pytest imports or (from a test directory) a production module) "
+            f"modules pytest imports or (from a test directory, whatever its name) a production module) "
             f"{_summarise(harness)}; mutants cannot be judged against a harness the PR itself rewrote"
         )
     if lang:
@@ -1147,7 +1192,8 @@ def extract_diff_scope(
             repo_dir, head_ref, py_tests, issues=issues,
         )
 
-    unchecked = unchecked_change_reasons(repo_dir, base_ref, head_ref, changes, all_changes, collection.paths)
+    unchecked = unchecked_change_reasons(repo_dir, base_ref, head_ref, changes, all_changes, collection.paths,
+                                         collection.patterns)
     return DiffScope(
         base_ref=base_ref,
         head_ref=head_ref,

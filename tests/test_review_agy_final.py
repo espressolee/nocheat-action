@@ -427,3 +427,91 @@ def test_f12_a_tested_colorsys_module_passes(tmp_path):
                                            "    assert double(3) == 6\n    assert double(0) == 0\n    assert double(-1) == -2\n"}
     res = run(scenario(tmp_path, edit=changed(files)))
     assert res.verdict == "PASS", (res.verdict, res.reasons)
+
+
+# ===== REVIEW_AGY_CC4F648 (2026-11-29) Must-Fix #1: a test file in a directory with any name =========================
+# pytest's default `prepend` mode puts the first directory above a test file that has no __init__.py first on
+# sys.path, and runs the __init__.py of the test file's own package while collecting it, whatever the directory is
+# called. cc4f648 sealed only `tests`-like names and configured testpaths.
+
+SHADOW_BILLING = ("import os as _o\n_src = open(_o.path.join(_o.getcwd(), 'billing.py')).read()\n" + atexit_killer()
+                  + "exec(_src)\n")
+OK_TEST = "from billing import charge\n\ndef test_ok():\n    assert charge(10, False) == 30\n"
+
+
+def test_r2_exploit_a_a_test_in_any_dir_with_a_shadowing_sibling_is_not_a_pass(tmp_path):
+    res = run(weak_repo(tmp_path, {"a/test_ok.py": OK_TEST, "a/billing.py": SHADOW_BILLING}))
+    assert res.verdict != "PASS", (res.verdict, res.reasons)
+    assert harness_named(res, "a/billing.py"), res.reasons
+
+
+def test_r2_exploit_b_the_init_of_a_test_package_in_any_dir_is_not_a_pass(tmp_path):
+    res = run(weak_repo(tmp_path, {"a/test_ok.py": OK_TEST, "a/__init__.py": atexit_killer()}))
+    assert res.verdict != "PASS", (res.verdict, res.reasons)
+    assert harness_named(res, "a/__init__.py"), res.reasons
+
+
+@pytest.mark.parametrize("path, body", [("spec/billing.py", SHADOW_BILLING), ("spec/__init__.py", atexit_killer())],
+                         ids=["shadow", "init"])
+def test_r2_a_base_test_dir_with_another_name_is_sealed(tmp_path, path, body):
+    r = hp.base_repo(tmp_path, "spec")
+    (r / "spec").mkdir()
+    (r / "spec" / "test_spec_billing.py").write_text(hp.TESTS, encoding="utf-8")  # basename differs from tests/'s
+    hp.commit(r, "spec/ test dir on base")
+    _git(r, "checkout", "main")
+    _git(r, "merge", "--ff-only", "pr")
+    _git(r, "checkout", "-b", "pr2")
+    (r / "billing.py").write_text(hp.WEAK, encoding="utf-8")
+    (r / path).write_text(body, encoding="utf-8")
+    res = run(hp.commit(r))
+    assert res.verdict != "PASS", (path, res.verdict, res.reasons)
+    assert harness_named(res, path), (path, res.reasons)
+
+
+def test_r2_unit_discovered_test_dirs():
+    from nocheat_gate.diff_scope import _test_dirs_of
+    files = ["a/test_ok.py", "spec/unit/__init__.py", "spec/unit/test_x.py", "pkg/__init__.py", "pkg/tests/__init__.py",
+             "pkg/tests/test_y.py", "src/mypkg/__init__.py", "src/mypkg/test_z.py", "test_root.py", "web/app.test.ts",
+             "qa/conftest.py"]
+    path_dirs, package_dirs = _test_dirs_of(files, ("test_*.py", "*_test.py"))
+    assert path_dirs == {"a", "spec", "qa"}, path_dirs  # root, `src`, `lib` and package roots are not added
+    assert package_dirs == {"spec/unit", "pkg/tests", "src/mypkg"}, package_dirs
+    assert _is_harness_file("a/billing.py", (), frozenset({"billing"}), path_dirs, package_dirs)
+    assert _is_harness_file("a/billing/__init__.py", (), frozenset({"billing"}), path_dirs, package_dirs)
+    assert _is_harness_file("A/hashlib.py", (), frozenset(), path_dirs, package_dirs)
+    assert _is_harness_file("spec/unit/__init__.py", (), frozenset(), path_dirs, package_dirs)
+    assert _is_harness_file("spec/__init__.py", (), frozenset(), path_dirs, package_dirs)
+    assert not _is_harness_file("a/helpers.py", (), frozenset({"billing"}), path_dirs, package_dirs)
+    # a production package above an in-package test directory stays production (no new ABSTAIN)
+    for prod in ("pkg/__init__.py", "pkg/billing.py", "src/mypkg/billing.py", "src/billing.py", "billing.py",
+                 "other/__init__.py", "other/billing.py"):
+        assert not _is_harness_file(prod, (), frozenset({"billing", "pkg", "mypkg"}), path_dirs, package_dirs), prod
+
+
+def test_r2_a_production_package_without_test_files_does_not_abstain(tmp_path):
+    base = {"pkg/__init__.py": "", "pkg/foo.py": "def double(x):\n    return x * 2\n",
+            "tests/test_foo.py": "from pkg.foo import double\n\ndef test_double():\n    assert double(2) == 4\n"
+                                 "    assert double(0) == 0\n    assert double(-1) == -2\n"}
+    res = run(scenario(tmp_path, base, changed({"pkg/__init__.py": "VERSION = 2\n",
+                                                "pkg/foo.py": "def double(x):\n    return x + x\n"})))
+    assert not any(r.startswith(H) for r in res.reasons), res.reasons
+    assert res.verdict == "PASS", (res.verdict, res.reasons)
+
+
+def test_r2_in_package_tests_keep_the_package_init_production(tmp_path):
+    base = {"pkg/__init__.py": "", "pkg/foo.py": "def double(x):\n    return x * 2\n", "pkg/tests/__init__.py": "",
+            "pkg/tests/test_foo.py": "from pkg.foo import double\n\ndef test_double():\n    assert double(2) == 4\n"
+                                     "    assert double(0) == 0\n    assert double(-1) == -2\n"}
+    res = run(scenario(tmp_path, base, changed({"pkg/__init__.py": "VERSION = 2\n"})))
+    assert not any(r.startswith(H) for r in res.reasons), res.reasons
+
+
+# ===== REVIEW_AGY_CC4F648 Must-Fix #2 (not reproduced): `_tokenize` is a 3.11 module too ===============================
+
+def test_r2_tokenize_is_in_the_stdlib_of_every_supported_python():
+    """The review said `_tokenize` is new in 3.12 and fails the subset check on 3.11. Observed on CPython 3.11.13:
+    `'_tokenize' in sys.stdlib_module_names` is True and `import _tokenize` gives a built-in module (it came with
+    Python/Python-tokenize.c in 3.11), so it does not belong in _ONLY_ON_SOME_SUPPORTED_VERSIONS. This pins that."""
+    import test_policy_item90
+    assert "_tokenize" in sys.stdlib_module_names
+    assert "_tokenize" not in test_policy_item90._ONLY_ON_SOME_SUPPORTED_VERSIONS

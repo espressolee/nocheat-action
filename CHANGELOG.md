@@ -4,6 +4,15 @@
 
 ### Behaviour changes: inputs that used to PASS or exit 0 and now do not
 
+- **REVIEW_AGY_CC4F648 (2026-11-29) Must-Fix #1, reproduced first (`tests/test_review_agy_final.py::test_r2_*`).**
+  The test-directory harness rule no longer depends on the directory's name. A directory that holds a pytest test
+  file (or `conftest.py`) at the base or the head counts as a test directory: the first directory above the file
+  without an `__init__.py` (pytest's `prepend` mode puts it on `sys.path`) unless that is the repository root or a
+  top-level `src`/`lib`, and the `__init__.py` of the file's own package. Before, `a/test_ok.py` + `a/billing.py`
+  (shadowing the root `billing.py`) or + `a/__init__.py`, and a base `spec/test_*.py` + a PR `spec/billing.py` or
+  `spec/__init__.py`, turned a weak-test `BLOCK` into `PASS` (20/20 mutants killed). A production package above an
+  in-package test directory (`pkg/__init__.py` above `pkg/tests/`) stays production. Must-Fix #2 (`_tokenize`
+  "3.12+") did not reproduce: CPython 3.11.13 has `_tokenize` built in and lists it in `sys.stdlib_module_names`.
 - **Final review repairs (REVIEW_AGY_FINAL, 2026-11-29), each reproduced by a failing test first
   (`tests/test_review_agy_final.py`).** This item overrides the items below where they differ.
   (1) *Shadowing list re-measured the way the gate runs pytest.* `tests/measure_pytest_stdlib_imports.py` now runs
