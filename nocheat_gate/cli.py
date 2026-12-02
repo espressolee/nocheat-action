@@ -444,7 +444,8 @@ def _refuse_unsafe_event() -> int | None:
     return None
 
 
-def main(argv: list[str] | None = None, *, native_pythons: dict | None = None) -> int:
+def main(argv: list[str] | None = None, *, native_pythons: dict | None = None, contract_step=None) -> int:
+    """`contract_step`: extension seam passed through to the gate (see gate.evaluate_pr_pair); None = unchanged."""
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == 'init-contract':
         return _init_contract(argv[1:])
@@ -556,6 +557,7 @@ def main(argv: list[str] | None = None, *, native_pythons: dict | None = None) -
         **({'test_cmd': test_cmd} if test_cmd is not None else {}),
         **({'include_paths': tuple(args.include)} if args.include else {}),
         **({'exclude_paths': tuple(args.exclude)} if args.exclude else {}),
+        **({'contract_step': contract_step} if contract_step is not None else {}),
     }
 
     if args.staged or args.working_tree:

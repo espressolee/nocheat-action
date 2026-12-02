@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 import os
@@ -882,15 +883,19 @@ def evaluate_pr_pair(
     include_paths: tuple[str, ...] = (),
     exclude_paths: tuple[str, ...] = (),
     oracle_registry: OracleRegistry | None = None,
+    contract_step: Callable[..., tuple[ContractReport, tuple[str, ...]]] | None = None,
 ) -> tuple[GateResult, GateResult]:
     """Add optional base-tree contract evidence without changing mutation thresholds.
 
     Contract success never overrides another check's abstention or baseline failure.
     Confirmed differential witnesses remain available even without selected PR tests.
+    `contract_step` (extension seam, off by default) takes check_contracts' arguments and returns
+    (report, extra reasons); None runs check_contracts itself and adds no reason.
     """
     started = time.monotonic()
     base_ref, head_ref = resolve_revisions(repo_dir, base_ref, head_ref)
-    contract = check_contracts(
+    step = (lambda *args, **kwargs: (check_contracts(*args, **kwargs), ())) if contract_step is None else contract_step
+    contract, extra_reasons = step(
         repo_dir,
         base_ref,
         head_ref,
@@ -921,7 +926,7 @@ def evaluate_pr_pair(
         reasons = tuple(
             r for r in reasons if r not in {'ZERO_COMMENT_PASS', 'NO_EXECUTABLE_SOURCE_CHANGES', 'NO_MUTABLE_LOGIC_DIFF'}
         ) + contract.reasons
-    return arm3, replace(arm4, verdict=verdict, reasons=reasons,
+    return arm3, replace(arm4, verdict=verdict, reasons=reasons + extra_reasons,
                           contract_report=contract,
                           weak_contracts=contract.weak_contracts,
                           conflict_diagnostics=contract.conflict_diagnostics,
