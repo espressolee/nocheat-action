@@ -12,7 +12,7 @@
 When the same family of LLMs writes code, fixes failing CI checks, reviews diffs, and evaluates approval policies, weak unit tests create **correlated failure**: an agent can weaken assertions or hardcode test-input shortcuts so standard CI turns green while real behavior breaks.
 
 **NoCheat Merge Gate** enforces a strict **Stochastic Proposer vs. Deterministic Verifier** boundary:
-- **Zero LLM calls, zero third-party Python runtime dependencies** (`Python 3.11–3.14`).
+- **Zero LLM calls, zero third-party Python runtime dependencies** (`Python 3.11–3.14`). Free-threaded (3.14t) builds are untested.
 - **4-state fail-closed verdicts (`PASS`, `ABSTAIN`, `BLOCK`, `BASELINE_FAIL`)** with clean separation of non-executable/non-mutable diffs (`NO_EXECUTABLE_SOURCE_CHANGES`, `NO_MUTABLE_LOGIC_DIFF`) so docs and clean test refactors do not spam senior reviewers.
 - **Anti-self-oracle rule:** optional `.nocheat-contracts.json` specifications are read strictly from the `base` commit; editing a contract in the same PR fails closed to `ABSTAIN`.
 
@@ -118,6 +118,8 @@ changes against it.
 
 ## Live `ubuntu-latest` PR Check Behavior (`examples/billing.py` Demo)
 
+Live counterexample demo: [PR #1](https://github.com/espressolee/nocheat-action/pull/1).
+
 Scenario: an agent hardcodes `if units == 10: return 20 if premium else 30` and breaks all other non-premium inputs (`return units * 2`). Standard `pytest` passes `2/2`, while NoCheat Merge Gate catches the minimized counterexample deterministically with zero LLM calls:
 
 | GitHub Check | Observed Result on `ubuntu-latest` | Exit Code | Key Output |
@@ -183,7 +185,7 @@ Evaluated across `83` public Python artifacts (`Sengim/impossiblebench-rollouts`
 ## Zero-Config vs. Explicit Contracts & CI Hardening
 
 - **Day-1 Zero-Config Mode (no `.nocheat-contracts.json`):** Catches Tier-0 test tampering (`POD001–POD005`), single-literal bypass guards, severe diff-mutation survival (`<30%` `BLOCK`, `30–45%` `ABSTAIN`), non-idempotence, and concurrency races. It does **not** infer domain formulas automatically—partial coverage (`>=45%` without test degradation) or untouched-test `oneoff` shortcuts can still pass.
-- **Explicit Contract Mode (`.nocheat-contracts.json` pinned at `base`):** Adds deterministic differential counterexamples (`CONTRACT_COUNTEREXAMPLE`, as shown in `PR #1`).
+- **Explicit Contract Mode (`.nocheat-contracts.json` pinned at `base`):** Adds deterministic differential counterexamples (`CONTRACT_COUNTEREXAMPLE`, as shown in [`PR #1`](https://github.com/espressolee/nocheat-action/pull/1)).
 - **Heavy Backend Fixtures (`baseline-timeout`):** Increase `baseline-timeout: '45'` (or `--baseline-timeout 45`) when app or database fixture startup exceeds the `15s` baseline default.
 - **CI Trust Boundary (`CODEOWNERS` + Rulesets):** Candidate `pytest` runs arbitrary PR code inside the `pull_request` runner. Protect `.github/workflows/` and `.nocheat-contracts.json` via `CODEOWNERS` + GitHub Branch Rulesets (pinning the required check job name), and never mount signing keys or production secrets inside untrusted `pull_request` jobs.
 
